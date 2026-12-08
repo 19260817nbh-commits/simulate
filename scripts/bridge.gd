@@ -102,7 +102,9 @@ func accept_command(value: Variant, now_usec: int) -> bool:
 	if not valid:
 		rejected += 1
 		return false
-	model.set_command(value)
+	var external_command: Dictionary = value.duplicate()
+	external_command["source"] = "external"
+	model.set_command(external_command)
 	last_sequence = int(sequence)
 	last_receive_usec = now_usec
 	received += 1

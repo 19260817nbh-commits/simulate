@@ -561,6 +561,8 @@ func _run() -> void:
 	check(main.tracking_held, "F acquires static armor before shooting")
 	send_key(KEY_F, false)
 	var edited: LineEdit = main.fields["target.speed"].get_line_edit()
+	# Translation settings are collapsed in the simplified training page.
+	main.fields["target.speed"].get_parent().get_parent().visible = true
 	edited.edit()
 	edited.grab_focus()
 	edited.text = "2.5"

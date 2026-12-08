@@ -46,6 +46,7 @@ func _run() -> void:
 	_test_settings()
 	_test_spacing()
 	_test_motion()
+	_test_harmonic_rotation()
 	_test_accelerated_translation()
 	_test_gimbal()
 	_test_fire_and_collision()
@@ -110,12 +111,12 @@ func _test_settings() -> void:
 	check(not Settings.validate(s).is_empty(), "invalid IPC channel rejected")
 	s = Settings.defaults()
 	Presets.apply_robot(s, "hero_2026")
-	approx(s.target.armor_width, 0.23, 1e-9, "hero uses large armor")
-	approx(s.target.lightbar_spacing, 0.23, 1e-9, "hero lightbar geometry follows preset")
+	approx(s.target.armor_width, 0.135, 1e-9, "number one uses small scoring area")
+	approx(s.target.lightbar_spacing, 0.135, 1e-9, "number one small lightbar geometry follows preset")
 	check(Presets.ROBOTS.sentry_2026.number == "7", "sentry number")
 	check(Presets.team_color("red") != Presets.team_color("blue"), "red and blue colors differ")
-	approx(s.target.module_width, 0.235, 1e-9, "hero physical module width")
-	approx(s.target.module_height, 0.127, 1e-9, "hero physical module height")
+	approx(s.target.module_width, 0.140, 1e-9, "number one small physical module width")
+	approx(s.target.module_height, 0.125, 1e-9, "number one small physical module height")
 	for robot in Presets.ROBOTS:
 		s = Settings.defaults()
 		s.appearance.robot = robot
@@ -131,7 +132,7 @@ func _test_settings() -> void:
 	var path = "user://test_hero_dimensions.cfg"
 	check(partial.save(path) == OK, "partial hero configuration saved")
 	var loaded = Settings.load_file(path)
-	check(loaded.ok and loaded.settings.target.module_width == 0.235, "partial hero config inherits large module")
+	check(loaded.ok and loaded.settings.target.module_width == 0.140, "partial number one config inherits small module")
 	partial.set_value("target", "module_width", 0.24)
 	partial.save(path)
 	check(Settings.load_file(path).settings.target.module_width == 0.24, "explicit custom module size is retained")
@@ -543,11 +544,12 @@ func _test_live_settings() -> void:
 
 
 func _test_aim_assist() -> void:
-	for scenario in ["static", "translate", "spin", "combined"]:
+	for scenario in ["static", "translate", "spin", "combined", "harmonic"]:
 		var s = Settings.defaults()
 		s.target.max_health = 10000
 		s.target.translate = scenario in ["translate", "combined"]
-		s.target.rotate = scenario in ["spin", "combined"]
+		s.target.rotate = scenario in ["spin", "combined", "harmonic"]
+		s.target.rotation_mode = "sine" if scenario == "harmonic" else "constant"
 		s.target.speed = 1.5
 		var sim = Simulation.new(s)
 		var solution: Dictionary = AimAssist.solve(sim)
@@ -673,6 +675,79 @@ func _test_camera() -> void:
 	check((orientation * Vector3(1, 0, 0)).distance_to(Simulation.forward(sim.yaw, sim.pitch)) < 1e-6,
 		"wxyz feedback quaternion maps gimbal forward into RM world")
 	check(JSON.parse_string(JSON.stringify(snapshot)) is Dictionary, "telemetry is JSON serializable")
+
+
+func _test_harmonic_rotation() -> void:
+	var s = Settings.defaults()
+	s.target.rotate = true
+	s.target.rotation_mode = "sine"
+	s.target.omega = 4.0
+	s.target.omega_amplitude = 2.0
+	s.target.omega_period = 2.0
+	var sim = Simulation.new(s)
+	approx(sim.target_angular_velocity(0.0), 4.0, 1e-9, "sine begins at mean speed")
+	approx(sim.target_angular_velocity(0.5), 6.0, 1e-9, "sine reaches positive peak")
+	approx(sim.target_angular_velocity(1.5), 2.0, 1e-9, "sine reaches negative peak")
+	approx(sim.target_pose(0.5).angle - s.target.phase, 2.0 + 2.0 / PI, 1e-9, "pose integrates varying velocity")
+	approx(sim.target_pose(2.0).angle - s.target.phase, 8.0, 1e-9, "full period retains mean angular displacement")
+	advance(sim, 0.75)
+	var angle: float = sim.target_pose(sim.time).angle
+	var updated = sim.settings.duplicate(true)
+	updated.target.omega_phase = PI / 2.0
+	sim.apply_settings(updated)
+	approx(sim.target_pose(sim.time).angle, angle, 1e-9, "phase edit preserves current pose")
+	approx(sim.target_angular_velocity(sim.time), 6.0, 1e-9, "90 degree phase begins as cosine")
+	updated = sim.settings.duplicate(true)
+	updated.target.rotation_mode = "constant"
+	sim.apply_settings(updated)
+	approx(sim.target_pose(sim.time).angle, angle, 1e-9, "mode switch has no angle jump")
+	approx(sim.target_angular_velocity(sim.time + 0.25), 4.0, 1e-9, "uniform mode ignores stored sine parameters")
+	updated.target.rotation_mode = "sine"
+	updated.target.omega = -1.0
+	updated.target.omega_amplitude = 3.0
+	sim.apply_settings(updated)
+	check(sim.target_angular_velocity(sim.time) > 0.0 and sim.target_angular_velocity(sim.time + 1.0) < 0.0,
+		"waveform can reverse rotation direction")
+	var before_pause: float = sim.target_pose(sim.time).angle
+	sim.paused = true
+	sim.step(0.25)
+	approx(sim.target_pose(sim.time).angle, before_pause, 0.0, "pause freezes waveform clock")
+	sim.paused = false
+	updated.target.max_health = 0
+	sim.apply_settings(updated)
+	angle = sim.target_pose(sim.time).angle
+	advance(sim, 0.25)
+	approx(sim.target_pose(sim.time).angle, angle, 1e-9, "death freezes harmonic pose")
+	approx(sim.target_angular_velocity(sim.time), 0.0, 0.0, "dead target has zero velocity")
+	sim.reset(s)
+	approx(sim.target_pose(0.0).angle, s.target.phase, 0.0, "reset restores initial harmonic phase")
+	var path = "user://test_harmonic_rotation.cfg"
+	check(Settings.save_file(s, path) == OK, "harmonic settings save")
+	var loaded = Settings.load_file(path)
+	check(loaded.ok and loaded.settings.target == s.target, "harmonic settings round-trip")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	s.target.rotation_mode = "invalid"
+	check(not Settings.validate(s).is_empty(), "unknown rotation mode rejected")
+	s.target.rotation_mode = "sine"
+	s.target.omega_period = 0.0
+	check(not Settings.validate(s).is_empty(), "zero waveform period rejected")
+	s.target.omega_period = 2.0
+	s.target.omega_amplitude = -1.0
+	check(not Settings.validate(s).is_empty(), "negative waveform amplitude rejected")
+	check(Settings.load_file("res://configs/spin.cfg").settings.target.rotation_mode == "constant",
+		"legacy spin config retains uniform rotation")
+	# Fast waveforms must retain the same pose across different outer physics steps.
+	s = Settings.defaults()
+	s.target.rotate = true
+	s.target.rotation_mode = "sine"
+	s.target.omega = 20.0
+	s.target.omega_amplitude = 25.0
+	s.target.omega_period = 0.1
+	sim = Simulation.new(s)
+	var fine = Simulation.new(s)
+	sim.step(0.1)
+	advance(fine, 0.1, 0.0001)
+	approx(sim.target_pose(sim.time).angle, fine.target_pose(fine.time).angle, 1e-7, "fast waveform pose is independent of outer step size")
 
 
 func _test_bridge() -> void:

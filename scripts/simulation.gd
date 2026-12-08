@@ -5,6 +5,8 @@ const Outpost = preload("res://scripts/outpost.gd")
 
 const Settings = preload("res://scripts/settings.gd")
 const Presets = preload("res://scripts/presets.gd")
+const RotationFunction = preload("res://scripts/rotation_function.gd")
+const ShotRecorder = preload("res://scripts/shot_recorder.gd")
 const MAX_COLLISION_DT = 0.001
 const MAX_PROJECTILES = 512
 const HIT_FLASH_DURATION = 0.05
@@ -42,6 +44,9 @@ var translation_direction = 1.0
 var rotation_origin = 0.0
 var rotation_epoch = 0.0
 var motion_stop_time = -1.0
+var rotation_function = RotationFunction.new()
+var recorder = ShotRecorder.new()
+var shot_random = RandomNumberGenerator.new()
 
 
 func _init(initial: Dictionary = {}) -> void:
@@ -82,6 +87,9 @@ func reset(initial: Dictionary = {}) -> void:
 	translation_direction = 1.0
 	rotation_origin = settings.target.phase
 	rotation_epoch = 0.0
+	rotation_function.configure(settings.target.rotation_function)
+	recorder = ShotRecorder.new()
+	shot_random.seed = int(settings.weapon.random_seed)
 	motion_stop_time = 0.0 if health <= 0 else -1.0
 	if is_rune():
 		rune.reset(settings.appearance.robot)
@@ -127,10 +135,19 @@ func apply_settings(updated: Dictionary, reset_health: bool = false) -> void:
 			translation_start_offset = 0.0
 		translation_direction = float(motion.direction)
 		translation_epoch = time
-	if updated.target.rotate != settings.target.rotate or updated.target.omega != settings.target.omega \
-			or updated.target.phase != settings.target.phase or was_stopped:
+	var rotation_changed: bool = updated.target.rotate != settings.target.rotate or updated.target.omega != settings.target.omega \
+			or updated.target.phase != settings.target.phase \
+			or updated.target.rotation_mode != settings.target.rotation_mode \
+			or updated.target.omega_amplitude != settings.target.omega_amplitude \
+			or updated.target.omega_period != settings.target.omega_period \
+			or updated.target.omega_phase != settings.target.omega_phase \
+			or updated.target.rotation_function != settings.target.rotation_function or was_stopped
+	if rotation_changed:
 		rotation_origin = pose.angle + updated.target.phase - settings.target.phase
 		rotation_epoch = time
+		rotation_function.configure(updated.target.rotation_function)
+	if updated.weapon.random_seed != settings.weapon.random_seed:
+		shot_random.seed = int(updated.weapon.random_seed)
 	var health_changed: bool = reset_health or updated.target.max_health != settings.target.max_health \
 		or updated.appearance.robot != settings.appearance.robot
 	settings = updated.duplicate(true)
@@ -256,7 +273,30 @@ func target_pose(at: float) -> Dictionary:
 	if t.translate:
 		var motion = _translation_state(at)
 		center += Vector3(cos(t.heading), sin(t.heading), 0.0) * float(motion.offset)
-	return {"center": center, "angle": rotation_origin + (t.omega * (motion_at - rotation_epoch) if t.rotate else 0.0)}
+	if not t.rotate:
+		return {"center": center, "angle": rotation_origin}
+	var elapsed = motion_at - rotation_epoch
+	var angle: float = t.omega * elapsed
+	if t.rotation_mode == "sine":
+		var frequency = TAU / t.omega_period
+		# Analytic integral of omega + amplitude * sin(frequency * t + phase).
+		angle += t.omega_amplitude / frequency * (cos(t.omega_phase) - cos(frequency * elapsed + t.omega_phase))
+	elif t.rotation_mode == "custom":
+		angle = rotation_function.angle(elapsed)
+	return {"center": center, "angle": rotation_origin + (angle if t.rotate else 0.0)}
+
+
+func target_angular_velocity(at: float) -> float:
+	if is_outpost():
+		return outpost.speed(at)
+	if is_rune():
+		return rune.speed(at)
+	if not settings.target.rotate or (motion_stop_time >= 0.0 and at >= motion_stop_time):
+		return 0.0
+	var t: Dictionary = settings.target
+	if t.rotation_mode == "custom":
+		return rotation_function.speed(maxf(at - rotation_epoch, 0.0))
+	return t.omega + (t.omega_amplitude * sin(TAU / t.omega_period * (at - rotation_epoch) + t.omega_phase) if t.rotation_mode == "sine" else 0.0)
 
 
 func armor_pose(index: int, at: float) -> Dictionary:
@@ -341,7 +381,11 @@ func step(dt: float) -> void:
 	if paused or dt <= 0.0:
 		return
 	# Collision resolution is independent of rendering and also bounded during fast rotation.
-	var angular_speed: float = outpost.speed(time) if is_outpost() else (rune.speed(time) if is_rune() else settings.target.omega)
+	# Bound the entire step, including a sinusoid crossing its peak between endpoints.
+	var angular_speed: float = outpost.speed(time) if is_outpost() else (rune.speed(time) if is_rune() else absf(settings.target.omega) + (settings.target.omega_amplitude if settings.target.rotation_mode == "sine" else 0.0))
+	if not is_rune() and not is_outpost() and settings.target.rotate and settings.target.rotation_mode == "custom":
+		# Quadratic interpolation can overshoot its bounded speed samples slightly.
+		angular_speed = RotationFunction.SPEED_LIMIT * 1.5
 	var rotation_dt = 0.005 / maxf(absf(angular_speed), 1.0)
 	var count = maxi(1, ceili(dt / minf(MAX_COLLISION_DT, rotation_dt)))
 	var h = dt / count
@@ -389,6 +433,8 @@ func _substep(dt: float) -> void:
 		var bullet = projectiles[i]
 		var start: float = maxf(time, bullet.born)
 		var result = _collision(bullet, start, end)
+		if bullet.get("record", false):
+			_observe_reference_plane(bullet, start, float(result.time) if not result.is_empty() else end)
 		if not result.is_empty():
 			if is_rune() or is_outpost():
 				contacts.append({"bullet": bullet, "result": result})
@@ -414,19 +460,68 @@ func _spawn(at: float, actual_yaw: float, actual_pitch: float) -> void:
 		return
 	var direction = forward(actual_yaw, actual_pitch)
 	var origin: Vector3 = settings.gimbal.origin + settings.gimbal.barrel_length * direction
+	var launched_yaw: float = actual_yaw + settings.weapon.yaw_bias + shot_random.randfn(0.0, settings.weapon.yaw_std)
+	var launched_pitch: float = actual_pitch + settings.weapon.pitch_bias + shot_random.randfn(0.0, settings.weapon.pitch_std)
+	var speed = maxf(0.1, settings.weapon.speed + shot_random.randfn(0.0, settings.weapon.speed_std))
 	var bullet = {"id": next_shot_id, "born": at, "origin": origin,
-		"velocity": direction * settings.weapon.speed, "damage": settings.weapon.damage}
+		"velocity": forward(launched_yaw, launched_pitch) * speed, "damage": settings.weapon.damage,
+		"source": command.get("source", "external_or_script"), "record": settings.recording.enabled,
+		"robot": settings.appearance.robot,
+		"reference_armor": _reference_armor(origin, direction, at),
+		"half_size": [armor_geometry().get("armor_width", armor_geometry().module_width) * 0.5,
+			armor_geometry().get("armor_height", armor_geometry().module_height) * 0.5] if not is_rune() else []}
 	projectiles.append(bullet)
 	next_shot_id += 1
 	stats.fired += 1
 	events.append({"type": "shot", "id": bullet.id, "time": at,
-		"yaw": actual_yaw, "pitch": actual_pitch})
+		"yaw": actual_yaw, "pitch": actual_pitch, "launched_yaw": launched_yaw,
+		"launched_pitch": launched_pitch, "speed": speed, "source": bullet.source})
 	_trim_events()
 
 
 func bullet_position(bullet: Dictionary, at: float) -> Vector3:
 	var age = maxf(0.0, at - bullet.born)
 	return bullet.origin + bullet.velocity * age + Vector3(0, 0, -0.5 * settings.weapon.gravity * age * age)
+
+
+func _reference_armor(origin: Vector3, direction: Vector3, at: float) -> int:
+	var selected = -1
+	var alignment = -INF
+	for index in range(armor_count()):
+		var armor = armor_pose(index, at)
+		if (origin - armor.center).dot(armor.normal) <= 0.0 or not has_line_of_sight(origin, armor.center):
+			continue
+		var score: float = direction.dot((armor.center - origin).normalized())
+		if score > alignment:
+			alignment = score
+			selected = index
+	return selected
+
+
+func _observe_reference_plane(bullet: Dictionary, start: float, end: float) -> void:
+	var index: int = bullet.get("reference_armor", -1)
+	if index < 0 or index >= armor_count() or bullet.has("plane_sample") or end < start:
+		return
+	var a0 = armor_pose(index, start)
+	var a1 = armor_pose(index, end)
+	if (bullet_position(bullet, start) - a0.center).dot(a0.normal) < 0.0 \
+			or (bullet_position(bullet, end) - a1.center).dot(a1.normal) > 0.0:
+		return
+	var lo = start
+	var hi = end
+	for iteration in range(16):
+		var mid = (lo + hi) * 0.5
+		var armor = armor_pose(index, mid)
+		if (bullet_position(bullet, mid) - armor.center).dot(armor.normal) > 0.0:
+			lo = mid
+		else:
+			hi = mid
+	var at = (lo + hi) * 0.5
+	var armor = armor_pose(index, at)
+	var point = bullet_position(bullet, at)
+	var offset = point - armor.center
+	bullet["plane_sample"] = {"armor_id": index, "time": at, "point": vec(point),
+		"uv": [offset.dot(armor.tangent), offset.dot(armor.up)]}
 
 
 func _outside_target_range(bullet: Dictionary, at: float) -> bool:
@@ -527,6 +622,9 @@ func _finish(bullet: Dictionary, result: Dictionary) -> void:
 	event["damage"] = damage
 	event["health"] = health
 	event["killed"] = killed
+	if bullet.get("record", false):
+		var row = recorder.record(bullet, result, bullet.get("robot", settings.appearance.robot), damage)
+		event["sample"] = row.sample
 	events.append(event)
 	var effect = result.duplicate()
 	effect["id"] = bullet.id
@@ -576,6 +674,7 @@ func snapshot() -> Dictionary:
 		"health": {"current": health, "maximum": max_health, "alive": health > 0,
 			"death_time": death_time},
 		"appearance": settings.appearance.duplicate(),
+		"recording": recorder.summary(),
 		"truth": {"center": vec(pose.center), "angle": pose.angle, "armors": armors},
 		"camera": camera_observation(), "stats": metrics(), "events": events.duplicate(true)}
 

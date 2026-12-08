@@ -1,7 +1,8 @@
 extends RefCounted
 
 const Presets = preload("res://scripts/presets.gd")
-const INTEGER_FIELDS = ["camera.width", "camera.height", "target.max_health", "weapon.damage"]
+const RotationFunction = preload("res://scripts/rotation_function.gd")
+const INTEGER_FIELDS = ["camera.width", "camera.height", "target.max_health", "weapon.damage", "weapon.random_seed"]
 
 static func defaults() -> Dictionary:
 	var result = {
@@ -10,6 +11,9 @@ static func defaults() -> Dictionary:
 		"target": {"center": Vector3(4, 0, 0), "translate": false, "speed": 1.0,
 			"acceleration": 3.0,
 			"heading": PI / 2.0, "travel": 1.5, "rotate": false, "omega": 4.0,
+			"rotation_mode": "constant", "omega_amplitude": 2.0,
+			"omega_period": 2.0, "omega_phase": 0.0,
+			"rotation_function": "4 + 2*sin(2*PI*t/3)",
 			"phase": PI, "radius": 0.0, "height_difference": -0.1,
 			"armor_width": 0.135, "armor_height": 0.125, "armor_tilt": PI / 12.0,
 			"lightbar_spacing": 0.135, "lightbar_length": 0.056,
@@ -20,7 +24,11 @@ static func defaults() -> Dictionary:
 			"max_speed": 6.0, "max_acceleration": 50.0, "response_hz": 6.0,
 			"pitch_min": -PI / 6.0, "pitch_max": PI / 9.0},
 		"weapon": {"speed": 23.0, "rate": 10.0, "delay": 0.015,
+			"yaw_std": 0.0, "pitch_std": 0.0, "speed_std": 0.0,
+			"yaw_bias": 0.0, "pitch_bias": 0.0, "random_seed": 1,
 			"gravity": 9.7833, "lifetime": 3.0, "damage": 20},
+		"control": {"aim_mode": "current"},
+		"recording": {"enabled": true},
 		"camera": {"width": 1440, "height": 1080, "vertical_fov": 45.0,
 			"brightness_gain": 0.4,
 			"offset": Vector3(0.08, 0, 0.04)},
@@ -104,6 +112,8 @@ static func validate(s: Dictionary) -> String:
 		"target.speed": [0.0, 10.0], "target.acceleration": [0.1, 50.0],
 		"target.travel": [0.1, 10.0],
 		"target.omega": [-25.0, 25.0], "target.radius": [0.001, 0.3],
+		"target.omega_amplitude": [0.0, 25.0], "target.omega_period": [0.1, 60.0],
+		"target.omega_phase": [-TAU * 10.0, TAU * 10.0],
 		"target.height_difference": [-0.1, 0.1],
 		"target.armor_width": [0.05, 0.3], "target.armor_height": [0.04, 0.3],
 		"target.module_width": [0.05, 0.3], "target.module_height": [0.04, 0.3],
@@ -116,6 +126,9 @@ static func validate(s: Dictionary) -> String:
 		"gimbal.pitch_max": [0.0, PI / 2.0 - 0.01],
 		"weapon.speed": [1.0, 100.0], "weapon.rate": [0.1, 50.0],
 		"weapon.delay": [0.0, 1.0], "weapon.gravity": [0.0, 20.0],
+		"weapon.yaw_std": [0.0, 0.1], "weapon.pitch_std": [0.0, 0.1],
+		"weapon.yaw_bias": [-0.1, 0.1], "weapon.pitch_bias": [-0.1, 0.1],
+		"weapon.speed_std": [0.0, 10.0], "weapon.random_seed": [0, 2147483647],
 		"weapon.lifetime": [0.1, 10.0], "camera.width": [160, 3840],
 		"camera.height": [120, 2160], "camera.vertical_fov": [10.0, 120.0],
 		"camera.brightness_gain": [0.0, 4.0],
@@ -152,6 +165,13 @@ static func validate(s: Dictionary) -> String:
 		return "Unknown robot preset"
 	if not s.appearance.team in ["red", "blue"]:
 		return "Team must be red or blue"
+	if not s.target.rotation_mode in ["constant", "sine", "custom"]:
+		return "Rotation mode must be constant, sine or custom"
+	if not s.control.aim_mode in ["current", "truth"]:
+		return "Aim mode must be current or truth"
+	var function_error = RotationFunction.new().configure(s.target.rotation_function)
+	if not function_error.is_empty():
+		return function_error
 	if s.target.radius < Presets.minimum_radius(s.target) - 1e-9:
 		return "Armor spacing is too small: modules would overlap or obstruct adjacent armor"
 	if Presets.extent(s.target) > Presets.MAX_EXTENT + 1e-9:

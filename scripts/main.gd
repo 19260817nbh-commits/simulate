@@ -8,6 +8,9 @@ const Reticle = preload("res://scripts/reticle.gd")
 const Presets = preload("res://scripts/presets.gd")
 const AimAssist = preload("res://scripts/aim_assist.gd")
 const CameraStream = preload("res://scripts/camera_stream.gd")
+const ShotPlot = preload("res://scripts/shot_plot.gd")
+const ANGLE_FIELDS = ["target.heading", "rune.heading", "target.omega_phase", "target.phase",
+	"target.armor_tilt", "weapon.yaw_std", "weapon.pitch_std", "weapon.yaw_bias", "weapon.pitch_bias"]
 # Millimeter geometry cannot be rounded to centimeters; ordinary controls use two decimals.
 const GEOMETRY_FIELDS = ["target.module_width", "target.module_height", "target.armor_width",
 	"target.armor_height", "target.lightbar_spacing", "target.radius", "target.center.z", "target.height_difference"]
@@ -25,6 +28,14 @@ var rune_controls: VBoxContainer
 var outpost_controls: VBoxContainer
 var outpost_rebuild: Button
 var armor_model_controls: VBoxContainer
+var spin_controls: VBoxContainer
+var harmonic_controls: VBoxContainer
+var function_controls: VBoxContainer
+var control_label: Label
+var recording_label: Label
+var recording_detail: Label
+var shot_plot: Control
+var ui_tabs: TabContainer
 var rune_start: Button
 var armor_profiles: Dictionary = {}
 var robot_select: OptionButton
@@ -156,7 +167,7 @@ func _local_command(dt: float) -> void:
 	var was_tracking = tracking_held
 	tracking_held = focused and (aim_button.button_pressed or (not typing and Input.is_physical_key_pressed(KEY_F)))
 	tracking_armor = -1
-	var solution: Dictionary = AimAssist.solve(model) if tracking_held else {}
+	var solution: Dictionary = AimAssist.solve(model, model.settings.control.aim_mode == "truth") if tracking_held else {}
 	if not solution.is_empty():
 		tracking_armor = solution.armor_id
 		yaw_input.value = rad_to_deg(solution.yaw)
@@ -170,7 +181,8 @@ func _local_command(dt: float) -> void:
 	if not focused:
 		fire = false
 	var command = {"control": true, "fire": fire,
-		"yaw": deg_to_rad(yaw_input.value), "pitch": deg_to_rad(pitch_input.value)}
+		"yaw": deg_to_rad(yaw_input.value), "pitch": deg_to_rad(pitch_input.value),
+		"source": ("truth_prediction" if model.settings.control.aim_mode == "truth" else "current_point") if tracking_held else "manual"}
 	for key in ["yaw", "pitch", "yaw_vel", "pitch_vel"]:
 		if solution.has(key):
 			command[key] = solution[key]
@@ -226,7 +238,7 @@ func _build_ui() -> void:
 	canvas.add_child(ui_root)
 	var theme_value = Theme.new()
 	var font = SystemFont.new()
-	font.font_names = PackedStringArray(["Noto Sans CJK SC", "Noto Sans CJK JP", "DejaVu Sans"])
+	font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "DejaVu Sans"])
 	theme_value.default_font = font
 	theme_value.default_font_size = 15
 	theme_value.set_color("font_color", "Label", Color("d5e2e9"))
@@ -255,25 +267,20 @@ func _build_ui() -> void:
 	sidebar.offset_top = 18
 	sidebar.offset_bottom = -18
 	sidebar.offset_left = 18
-	sidebar.offset_right = 338
+	sidebar.offset_right = 378
 	sidebar.add_theme_stylebox_override("panel", _panel_style(Color(0.035, 0.07, 0.11, 0.97)))
 	ui_root.add_child(sidebar)
 	var margin = MarginContainer.new()
 	for name in ["margin_left", "margin_right", "margin_top", "margin_bottom"]:
 		margin.add_theme_constant_override(name, 16)
 	sidebar.add_child(margin)
-	var scroll = ScrollContainer.new()
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	margin.add_child(scroll)
-	var column = VBoxContainer.new()
-	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	column.add_theme_constant_override("separation", 10)
-	scroll.add_child(column)
-	var title = _label("AIM LAB", 30, Color("5be2d4"))
-	column.add_child(title)
-	column.add_child(_label("RoboMaster · 自瞄仿真", 14, Color("91acbb")))
-	pause_button = _add_button(column, "P  暂停", _toggle_pause)
-	_section(column, "01  目标与阵营")
+	ui_tabs = TabContainer.new()
+	margin.add_child(ui_tabs)
+	var column = _tab_column(ui_tabs, "训练")
+	var settings_column = _tab_column(ui_tabs, "设置")
+	var record_column = _tab_column(ui_tabs, "记录")
+	column.add_child(_label("AIM LAB  /  自瞄训练", 20, Color("5be2d4")))
+	_section(column, "目标")
 	robot_select = OptionButton.new()
 	for robot in Presets.ROBOTS:
 		robot_select.add_item(Presets.ROBOTS[robot].label)
@@ -286,24 +293,49 @@ func _build_ui() -> void:
 	column.add_child(team_select)
 	armor_controls = VBoxContainer.new()
 	column.add_child(armor_controls)
-	_add_number(armor_controls, "target.max_health", "设置血量 / HP（-1 用预设）", -1, 10000, 1)
-	_add_number(armor_controls, "target.center.x", "初始前后位置 / m", -25, 25, 0.1)
-	_add_slider(armor_controls, "target.center.z", "基准装甲下沿 / m", 0, 0.4)
-	_add_slider(armor_controls, "target.radius", "装甲伸展 / m", 0, Presets.MAX_EXTENT)
-	_add_slider(armor_controls, "target.height_difference", "两组装甲高度差 / m", -0.1, 0.1)
-	armor_controls.add_child(_label("下沿离地 >0 且 ≤400 mm · 高度差 ≤100 mm", 12, Color("91acbb")))
-	_add_toggle(armor_controls, "target.translate", "开启平移")
-	_add_number(armor_controls, "target.speed", "平移速度 / m·s⁻¹", 0, 10, 0.1)
-	_add_number(armor_controls, "target.acceleration", "平移加速度 / m·s⁻²", 0.1, 50, 0.1)
-	_add_number(armor_controls, "target.heading", "平移方向 / °", -3600, 3600, 1)
-	_add_number(armor_controls, "target.travel", "往返半程 / m", 0.1, 10, 0.1)
-	_add_toggle(armor_controls, "target.rotate", "开启自转")
-	_add_number(armor_controls, "target.omega", "旋转速度 / rad·s⁻¹", -25, 25, 0.1)
-	_add_number(armor_controls, "target.module_width", "模块外宽 / m", 0.05, 0.3, 0.001)
-	_add_number(armor_controls, "target.module_height", "模块外高 / m", 0.04, 0.3, 0.001)
-	_add_number(armor_controls, "target.armor_width", "命中区宽（近似）/ m", 0.05, 0.3, 0.005)
-	_add_number(armor_controls, "target.armor_height", "命中区高（近似）/ m", 0.04, 0.3, 0.001)
-	_add_number(armor_controls, "target.lightbar_spacing", "理想观测灯距 / m", 0.05, 0.3, 0.005)
+	armor_controls.add_theme_constant_override("separation", 6)
+	_add_number(armor_controls, "target.center.x", "前后位置 / m", -25, 25, 0.1)
+	_add_toggle(armor_controls, "target.rotate", "开启小陀螺")
+	spin_controls = VBoxContainer.new()
+	armor_controls.add_child(spin_controls)
+	_add_choice(spin_controls, "target.rotation_mode", ["匀速小陀螺", "正余弦小陀螺", "自定义函数"], ["constant", "sine", "custom"])
+	_add_number(spin_controls, "target.omega", "基础转速 / rad·s⁻¹", -25, 25, 0.1)
+	harmonic_controls = VBoxContainer.new()
+	spin_controls.add_child(harmonic_controls)
+	_add_number(harmonic_controls, "target.omega_amplitude", "波动幅度 / rad·s⁻¹", 0, 25, 0.1)
+	_add_number(harmonic_controls, "target.omega_period", "波动周期 / s", 0.1, 60, 0.1)
+	_add_number(harmonic_controls, "target.omega_phase", "波动相位 / °", -3600, 3600, 1)
+	harmonic_controls.add_child(_label("角速度 = 基础转速 + 幅度 × sin(相位)\n相位 0° 为正弦，90° 为余弦。", 12, Color("91acbb"), true))
+	function_controls = VBoxContainer.new()
+	spin_controls.add_child(function_controls)
+	function_controls.add_child(_label("ω(t) / rad·s⁻¹，t 为秒", 13))
+	var function_input = LineEdit.new()
+	function_input.placeholder_text = "4 + 2*sin(2*PI*t/3)"
+	function_input.tooltip_text = "支持 t、PI、TAU、sin、cos、abs、sqrt、pow、min、max、clamp；角速度限幅 ±50 rad/s"
+	function_controls.add_child(function_input)
+	fields["target.rotation_function"] = function_input
+	_add_button(function_controls, "应用转动函数", func(): _apply_fields("target.rotation_function"))
+	function_controls.add_child(_label("回车或按钮应用；函数从 t=0 开始。\n角速度限幅 ±50 rad/s。", 12, Color("91acbb"), true))
+	var orientation = _foldout(armor_controls, "装甲姿态角")
+	_add_number(orientation, "target.phase", "初始朝向 / °", -3600, 3600, 1)
+	_add_number(orientation, "target.armor_tilt", "装甲倾角 / °", -45, 45, 1)
+	var translation = _foldout(armor_controls, "平移设置")
+	_add_toggle(translation, "target.translate", "开启往返平移")
+	_add_number(translation, "target.speed", "速度 / m·s⁻¹", 0, 10, 0.1)
+	_add_number(translation, "target.acceleration", "加速度 / m·s⁻²", 0.1, 50, 0.1)
+	_add_number(translation, "target.heading", "方向 / °", -3600, 3600, 1)
+	_add_number(translation, "target.travel", "往返半程 / m", 0.1, 10, 0.1)
+	var geometry = _foldout(armor_controls, "装甲与血量")
+	_add_number(geometry, "target.max_health", "血量 / HP", -1, 10000, 1)
+	_add_slider(geometry, "target.center.z", "基准装甲下沿 / m", 0, 0.4)
+	_add_slider(geometry, "target.radius", "装甲伸展 / m", 0, Presets.MAX_EXTENT)
+	_add_slider(geometry, "target.height_difference", "两组装甲高度差 / m", -0.1, 0.1)
+	var dimensions = _foldout(geometry, "自定义几何")
+	_add_number(dimensions, "target.module_width", "模块外宽 / m", 0.05, 0.3, 0.001)
+	_add_number(dimensions, "target.module_height", "模块外高 / m", 0.04, 0.3, 0.001)
+	_add_number(dimensions, "target.armor_width", "命中区宽 / m", 0.05, 0.3, 0.005)
+	_add_number(dimensions, "target.armor_height", "命中区高 / m", 0.04, 0.3, 0.001)
+	_add_number(dimensions, "target.lightbar_spacing", "理想观测灯距 / m", 0.05, 0.3, 0.005)
 	outpost_controls = VBoxContainer.new()
 	column.add_child(outpost_controls)
 	_add_number(outpost_controls, "outpost.forward", "前哨站距初始相机 / m", 1, 20, 0.1)
@@ -320,30 +352,40 @@ func _build_ui() -> void:
 	_add_number(rune_controls, "rune.height", "符心离地高度 / m", 0.9, 5, 0.05)
 	rune_controls.add_child(_label("符位置固定；朝向 0° 正对相机。\n扇叶按所选年份规则转动，不使用靶车运动参数。", 12, Color("91acbb"), true))
 	rune_start = _add_button(rune_controls, "开始打符 / 重新开始", _start_rune)
-	_section(column, "02  发射与响应")
-	_add_number(column, "weapon.speed", "弹速 / m·s⁻¹", 1, 100, 0.5)
-	_add_number(column, "weapon.damage", "单发伤害 / HP", 0, 10000, 1)
-	_add_number(column, "weapon.rate", "射频 / Hz", 0.1, 50, 0.5)
-	_add_number(column, "weapon.delay", "发射延迟 / ms", 0, 1000, 1)
-	_add_number(column, "gimbal.max_speed", "云台限速 / rad·s⁻¹", 0.1, 20, 0.1)
-	_add_number(column, "gimbal.max_acceleration", "角加速度 / rad·s⁻²", 0.1, 500, 1)
-	_section(column, "03  相机")
+	_section(settings_column, "发射与响应")
+	_add_number(settings_column, "weapon.speed", "弹速 / m·s⁻¹", 1, 100, 0.5)
+	_add_number(settings_column, "weapon.damage", "单发伤害 / HP", 0, 10000, 1)
+	_add_number(settings_column, "weapon.rate", "射频 / Hz", 0.1, 50, 0.5)
+	_add_number(settings_column, "weapon.delay", "发射延迟 / ms", 0, 1000, 1)
+	_add_number(settings_column, "gimbal.max_speed", "云台限速 / rad·s⁻¹", 0.1, 20, 0.1)
+	_add_number(settings_column, "gimbal.max_acceleration", "角加速度 / rad·s⁻²", 0.1, 500, 1)
+	var shot_errors = _foldout(settings_column, "弹道误差与散布")
+	shot_errors.add_child(_label("默认 0 为理想弹道；按实测值设置。\n示例仅用于训练，不代表实车标定。", 12, Color("91acbb"), true))
+	_add_number(shot_errors, "weapon.yaw_std", "水平散布 σ / °", 0, rad_to_deg(0.1), 0.01)
+	_add_number(shot_errors, "weapon.pitch_std", "垂直散布 σ / °", 0, rad_to_deg(0.1), 0.01)
+	_add_number(shot_errors, "weapon.speed_std", "弹速波动 σ / m·s⁻¹", 0, 10, 0.1)
+	_add_number(shot_errors, "weapon.yaw_bias", "水平零偏 / °", -rad_to_deg(0.1), rad_to_deg(0.1), 0.01)
+	_add_number(shot_errors, "weapon.pitch_bias", "垂直零偏 / °", -rad_to_deg(0.1), rad_to_deg(0.1), 0.01)
+	_add_number(shot_errors, "weapon.random_seed", "随机种子", 0, 2147483647, 1)
+	_add_button(shot_errors, "载入误差训练示例", _load_error_example)
+	_section(settings_column, "相机")
 	camera_resolution = OptionButton.new()
 	for size in CAMERA_RESOLUTIONS:
 		camera_resolution.add_item("%d × %d" % [size.x, size.y])
 		camera_resolution.set_item_metadata(camera_resolution.item_count - 1, size)
 	camera_resolution.item_selected.connect(_camera_resolution_selected)
-	column.add_child(camera_resolution)
-	_add_number(column, "camera.width", "图像宽 / px", 160, 3840, 1)
-	_add_number(column, "camera.height", "图像高 / px", 120, 2160, 1)
-	_add_number(column, "camera.vertical_fov", "垂直视场角 / °", 10, 120, 1)
-	_add_slider(column, "camera.brightness_gain", "相机曝光增益 / ×", 0, 4)
+	settings_column.add_child(camera_resolution)
+	var custom_camera = _foldout(settings_column, "自定义分辨率与视场角")
+	_add_number(custom_camera, "camera.width", "图像宽 / px", 160, 3840, 1)
+	_add_number(custom_camera, "camera.height", "图像高 / px", 120, 2160, 1)
+	_add_number(custom_camera, "camera.vertical_fov", "垂直视场角 / °", 10, 120, 1)
+	_add_slider(settings_column, "camera.brightness_gain", "相机曝光增益 / ×", 0, 4)
 	fields["camera.brightness_gain"].value_changed.connect(func(value: float):
-		slider_labels["camera.brightness_gain"].text = "相机曝光增益 %.2f× · 低于 1 减少曝光" % value)
-	column.add_child(_label("分辨率与内参同步更新，保留本轮统计。", 12, Color("91acbb"), true))
+		slider_labels["camera.brightness_gain"].text = "相机曝光增益 %.2f×" % value)
+	settings_column.add_child(_label("修改分辨率或视场角后，请同步自瞄内参。", 12, Color("91acbb"), true))
 	armor_model_controls = VBoxContainer.new()
-	column.add_child(armor_model_controls)
-	_section(armor_model_controls, "04  可替换模型")
+	settings_column.add_child(armor_model_controls)
+	_section(armor_model_controls, "装甲模型")
 	armor_label = _label("装甲：内置灯条与贴图", 13, Color("91acbb"))
 	armor_model_controls.add_child(armor_label)
 	_add_button(armor_model_controls, "选择装甲 GLB / glTF", _choose_model)
@@ -352,17 +394,14 @@ func _build_ui() -> void:
 		_update_model_labels()
 		_apply_fields())
 	armor_model_controls.add_child(_label("参数修改立即生效；修改血量会设置当前血量。", 12, Color("91acbb"), true))
-	var manual_panel = PanelContainer.new()
-	manual_panel.position = Vector2(356, 156)
-	manual_panel.custom_minimum_size = Vector2(290, 0)
-	manual_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.035, 0.07, 0.11, 0.94)))
-	ui_root.add_child(manual_panel)
-	var manual_column = VBoxContainer.new()
-	manual_column.add_theme_constant_override("separation", 8)
-	manual_panel.add_child(manual_column)
-	manual_column.add_child(_label("云台控制  /  GIMBAL", 13, Color("5be2d4")))
-	yaw_input = _manual_angle(manual_column, "Yaw / °", -180, 180)
-	pitch_input = _manual_angle(manual_column, "Pitch / ° · 上负", rad_to_deg(model.settings.gimbal.pitch_min), rad_to_deg(model.settings.gimbal.pitch_max))
+	_section(column, "操作")
+	var manual_column = column
+	_add_choice(column, "control.aim_mode", ["当前点跟踪（不预测）", "真值预测（理想验证）"], ["current", "truth"])
+	control_label = _label("", 12, Color("ffcf88"), true)
+	column.add_child(control_label)
+	var manual_angles = _foldout(settings_column, "手动云台角度")
+	yaw_input = _manual_angle(manual_angles, "Yaw / °", -180, 180)
+	pitch_input = _manual_angle(manual_angles, "Pitch / ° · 上负", rad_to_deg(model.settings.gimbal.pitch_min), rad_to_deg(model.settings.gimbal.pitch_max))
 	aim_button = Button.new()
 	aim_button.text = "按住跟踪 / F"
 	aim_button.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
@@ -378,21 +417,34 @@ func _build_ui() -> void:
 	remote.button_pressed = bridge.enabled
 	remote.disabled = not bridge.bound
 	remote.toggled.connect(func(value): bridge.set_enabled(value))
-	manual_column.add_child(remote)
-	_section(column, "05  场景操作")
-	_add_button(column, "R  重置本轮", _reset_current)
+	settings_column.add_child(remote)
+	pause_button = _add_button(column, "P  暂停", _toggle_pause)
+	_add_button(column, "R  重置", _reset_current)
 	_add_button(column, "V  切换主视角", _toggle_view)
-	_add_button(column, "保存当前配置", _save_config)
-	_add_button(column, "导出统计与事件", _export_stats)
-	_add_button(column, "保存云台图像", _capture_sensor)
-	column.add_child(_label("方向键调云台 · 右键拖动观察\n滚轮缩放 · 网格间距 1 m", 12, Color("91acbb")))
+	_section(settings_column, "保存与导出")
+	_add_button(settings_column, "保存当前配置", _save_config)
+	_add_button(settings_column, "导出统计与事件", _export_stats)
+	_add_button(settings_column, "保存云台图像", _capture_sensor)
+	_add_toggle(record_column, "recording.enabled", "记录本轮射击")
+	recording_label = _label("", 14, Color("5be2d4"), true)
+	record_column.add_child(recording_label)
+	shot_plot = ShotPlot.new()
+	shot_plot.recorder = model.recorder
+	shot_plot.custom_minimum_size = Vector2(270, 280)
+	record_column.add_child(shot_plot)
+	recording_detail = _label("", 12, Color("91acbb"), true)
+	record_column.add_child(recording_detail)
+	record_column.add_child(_label("绿点是实际命中；橙点是穿过目标平面后未命中。没有平面交点的弹丸不计入散布，仍计入命中率分母。\n每点使用碰撞时的装甲局部坐标；外框为最近一发的装甲尺寸。", 12, Color("91acbb"), true))
+	_add_button(record_column, "导出逐发记录 CSV + JSON", _export_recording)
+	record_column.add_child(_label("本轮统计在 R 重置时清空，请先导出。\n离靶终止点不是实际地面落点。", 12, Color("ffcf88"), true))
+	column.add_child(_label("方向键调云台 · 右键拖动 · 滚轮缩放", 12, Color("91acbb"), true))
 	var header = PanelContainer.new()
-	header.position = Vector2(356, 18)
+	header.position = Vector2(396, 18)
 	header.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	header.offset_left = 356
+	header.offset_left = 396
 	header.offset_right = -18
 	header.offset_top = 18
-	header.offset_bottom = 138
+	header.offset_bottom = 130
 	header.add_theme_stylebox_override("panel", _panel_style(Color(0.035, 0.07, 0.11, 0.92)))
 	ui_root.add_child(header)
 	var header_column = VBoxContainer.new()
@@ -400,16 +452,16 @@ func _build_ui() -> void:
 	header.add_child(header_column)
 	status_label = _label("", 14, Color("5be2d4"))
 	header_column.add_child(status_label)
-	stats_label = _label("", 23)
+	stats_label = _label("", 20)
 	header_column.add_child(stats_label)
-	health_label = _label("", 16, Color("5be2d4"))
+	health_label = _label("", 14, Color("5be2d4"))
 	header_column.add_child(health_label)
 	var picture = PanelContainer.new()
 	picture.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	picture.offset_left = -422
+	picture.offset_left = -338
 	picture.offset_right = -18
-	picture.offset_top = 156
-	picture.offset_bottom = 444
+	picture.offset_top = 148
+	picture.offset_bottom = 394
 	picture.add_theme_stylebox_override("panel", _panel_style(Color("0c1b2a")))
 	ui_root.add_child(picture)
 	var picture_column = VBoxContainer.new()
@@ -420,7 +472,7 @@ func _build_ui() -> void:
 	frame.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	frame.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	frame.custom_minimum_size = Vector2(380, 238)
+	frame.custom_minimum_size = Vector2(290, 196)
 	picture_column.add_child(frame)
 	var sensor_reticle = Reticle.new()
 	sensor_reticle.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -431,16 +483,18 @@ func _build_ui() -> void:
 	ui_root.add_child(main_reticle)
 	var footer = PanelContainer.new()
 	footer.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	footer.offset_left = 356
+	footer.offset_left = 396
 	footer.offset_right = -18
-	footer.offset_top = -116
+	footer.offset_top = -86
 	footer.offset_bottom = -18
 	footer.add_theme_stylebox_override("panel", _panel_style(Color(0.035, 0.07, 0.11, 0.94)))
 	ui_root.add_child(footer)
 	var footer_column = VBoxContainer.new()
 	footer.add_child(footer_column)
 	event_label = _label("", 14)
-	footer_column.add_child(event_label)
+	settings_column.add_child(event_label)
+	event_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	footer_column.add_child(_label("F 跟踪   ·   Space 发射   ·   P 暂停   ·   R 重置   ·   V 视角", 13, Color("91acbb"), true))
 	message_label = _label("RM 坐标：x 前 / y 左 / z 上 · Pitch 向下为正", 13, Color("91acbb"), true)
 	footer_column.add_child(message_label)
 	model_dialog = FileDialog.new()
@@ -464,8 +518,14 @@ func _load_fields() -> void:
 		var input: Control = fields[path]
 		if input is CheckButton:
 			input.button_pressed = value
+		elif input is LineEdit:
+			input.text = value
+		elif input is OptionButton:
+			for index in range(input.item_count):
+				if input.get_item_metadata(index) == value:
+					input.select(index)
 		else:
-			if path in ["target.heading", "rune.heading"]:
+			if path in ANGLE_FIELDS:
 				value = rad_to_deg(value)
 			elif path == "weapon.delay":
 				value *= 1000.0
@@ -498,6 +558,10 @@ func _connect_live_controls() -> void:
 		var input: Control = fields[path]
 		if input is CheckButton:
 			input.toggled.connect(_field_changed.bind(path))
+		elif input is LineEdit:
+			input.text_submitted.connect(_field_changed.bind(path))
+		elif input is OptionButton:
+			input.item_selected.connect(_field_changed.bind(path))
 		else:
 			input.value_changed.connect(_field_changed.bind(path))
 	team_select.item_selected.connect(func(_index): _apply_fields())
@@ -534,7 +598,7 @@ func _sync_camera_resolution() -> void:
 func _apply_fields(changed_path: String = "") -> void:
 	if _updating_fields:
 		return
-	var height_changed = changed_path in ["target.center.z", "target.height_difference", "target.module_height"]
+	var height_changed = changed_path in ["target.center.z", "target.height_difference", "target.module_height", "target.armor_tilt"]
 	var geometry_changed = height_changed or changed_path in ["target.radius", "target.module_width", "target.lightbar_spacing"]
 	if height_changed and not model.is_rune():
 		_update_height_limits()
@@ -548,8 +612,16 @@ func _apply_fields(changed_path: String = "") -> void:
 		if path != changed_path and not (changed_path == "camera" and path in ["camera.width", "camera.height"]):
 			continue
 		var input: Control = fields[path]
-		var value = input.button_pressed if input is CheckButton else input.value
-		if path in ["target.heading", "rune.heading"]:
+		var value: Variant
+		if input is CheckButton:
+			value = input.button_pressed
+		elif input is LineEdit:
+			value = input.text
+		elif input is OptionButton:
+			value = input.get_selected_metadata()
+		else:
+			value = input.value
+		if path in ANGLE_FIELDS:
 			value = deg_to_rad(value)
 		elif path == "weapon.delay":
 			value /= 1000.0
@@ -583,6 +655,7 @@ func _apply_fields(changed_path: String = "") -> void:
 	for key in ["module_width", "module_height", "lightbar_spacing", "lightbar_length"]:
 		rebuild = rebuild or s.target[key] != model.settings.target[key]
 	model.apply_settings(s, changed_path in ["target.max_health", "robot"])
+	_sync_target_controls()
 	_sync_camera_resolution()
 	if rebuild:
 		world.rebuild_target()
@@ -652,6 +725,12 @@ func _sync_target_controls() -> void:
 	rune_controls.visible = enabled
 	# Damage is an armor-only setting; ballistics and launch response remain shared.
 	fields["weapon.damage"].get_parent().visible = vehicle
+	spin_controls.visible = model.settings.target.rotate
+	harmonic_controls.visible = model.settings.target.rotation_mode == "sine"
+	function_controls.visible = model.settings.target.rotation_mode == "custom"
+	fields["target.omega"].get_parent().visible = not function_controls.visible
+	aim_button.text = "按住跟踪 / F" if model.settings.control.aim_mode == "current" else "真值预测跟踪 / F"
+	control_label.text = "当前真值点跟踪，无运动提前量。" if model.settings.control.aim_mode == "current" else "使用未来真值，命中率不代表实战效果。"
 
 
 func _rebuild_outpost() -> void:
@@ -674,8 +753,15 @@ func _update_status() -> void:
 		_updating_fields = true
 		health_input.value = model.health
 		_updating_fields = false
-	status_label.text = "  %s   ·   T %.2f s   ·   %s   ·   %d FPS" % [
-		"PAUSED" if model.paused else "RUNNING", model.time, bridge.status, Engine.get_frames_per_second()]
+	status_label.text = "%s  ·  %.2f s  ·  %d FPS" % [
+		"已暂停" if model.paused else "运行中", model.time, Engine.get_frames_per_second()]
+	status_label.tooltip_text = bridge.status
+	if not model.is_rune() and not model.is_outpost():
+		status_label.text += "  ·  " + ("静止" if not model.settings.target.rotate else {"constant": "匀速", "sine": "正余弦", "custom": "自定义函数"}[model.settings.target.rotation_mode])
+		if model.settings.target.rotate:
+			status_label.text += "  ω %+.2f rad/s" % model.target_angular_velocity(model.time)
+	status_label.text += "  ·  " + ("外部控制" if bridge.enabled else ("真值预测" if model.settings.control.aim_mode == "truth" else "当前点跟踪"))
+	status_label.text += " / " + ("理想弹道" if _ideal_ballistics() else "已加射击误差")
 	stats_label.text = "  命中 %d / %d    %.1f%%    发射 %d    飞行中 %d" % [
 		s.hit, s.resolved, s.hit_rate * 100.0, s.fired, s.in_flight]
 	health_label.text = "  靶车血量 %d / %d HP  ·  %s  ·  累计伤害 %d  ·  击毁 %d" % [
@@ -699,10 +785,75 @@ func _update_status() -> void:
 		rad_to_deg(model.pitch), bridge.received, bridge.rejected]
 	if tracking_held:
 		message_label.text = "F 连续跟踪 · 目标 %d · Space 发射" % tracking_armor if tracking_armor >= 0 else "F 连续跟踪 · 暂无有效点亮目标"
+	if model.settings.target.rotation_mode == "custom" and not model.rotation_function.error.is_empty():
+		message_label.text = model.rotation_function.error
+	_update_recording()
 
 
 func _choose_model() -> void:
 	model_dialog.popup_centered_ratio(0.7)
+
+
+func _ideal_ballistics() -> bool:
+	var weapon: Dictionary = model.settings.weapon
+	return weapon.yaw_std == 0.0 and weapon.pitch_std == 0.0 and weapon.speed_std == 0.0 \
+		and weapon.yaw_bias == 0.0 and weapon.pitch_bias == 0.0
+
+
+func _load_error_example() -> void:
+	var updated: Dictionary = model.settings.duplicate(true)
+	updated.weapon.yaw_std = deg_to_rad(0.25)
+	updated.weapon.pitch_std = deg_to_rad(0.25)
+	updated.weapon.speed_std = 0.6
+	model.apply_settings(updated)
+	_load_fields()
+	_update_status()
+	message_label.text = "已加载训练示例：水平/垂直散布 σ=0.25°，弹速 σ=0.60 m/s；请按实测值校准。"
+
+
+func _update_recording() -> void:
+	var summary: Dictionary = model.recorder.summary()
+	recording_label.text = "本轮记录 %d 发 · 命中 %d\n命中率 %.2f%% · 可测穿靶点 %d" % [
+		summary.resolved, summary.hits, summary.hit_rate * 100, summary.plane_samples]
+	var lines = ""
+	if summary.plane_samples:
+		lines += "水平范围：%+.2f ～ %+.2f mm\n垂直范围：%+.2f ～ %+.2f mm\n中心偏差：(%+.2f, %+.2f) mm\n中心距 RMSE：%.2f mm\n" % [
+			summary.minimum_uv_m[0] * 1000, summary.maximum_uv_m[0] * 1000,
+			summary.minimum_uv_m[1] * 1000, summary.maximum_uv_m[1] * 1000,
+			summary.mean_uv_m[0] * 1000, summary.mean_uv_m[1] * 1000, summary.rmse_m * 1000]
+	lines += "无穿靶平面记录：%d 发\n" % summary.no_plane_sample
+	if summary.ground_count:
+		lines += "实际落地 %d 发\n地面 x：%.2f ～ %.2f m\n地面 y：%.2f ～ %.2f m\n" % [summary.ground_count,
+			summary.ground_minimum_xy_m[0], summary.ground_maximum_xy_m[0],
+			summary.ground_minimum_xy_m[1], summary.ground_maximum_xy_m[1]]
+	var names = {"truth_prediction": "真值预测", "current_point": "当前点跟踪", "manual": "手动", "external": "外部控制", "external_or_script": "脚本"}
+	for source in summary.sources:
+		var counts: Dictionary = summary.sources[source]
+		lines += "%s：%d/%d，%.2f%%\n" % [names.get(source, source), counts.hits, counts.resolved, float(counts.hits) / counts.resolved * 100]
+	if not model.recorder.records.is_empty():
+		var last: Dictionary = model.recorder.records.back()
+		var result_names = {"hit": "装甲命中", "body": "结构碰撞", "ground": "实际落地", "expired": "离靶/超时终止"}
+		lines += "最近 #%d：%s\n终点 (%.3f, %.3f, %.3f) m" % [last.id, result_names[last.result], last.position[0], last.position[1], last.position[2]]
+	recording_detail.text = lines
+	shot_plot.recorder = model.recorder
+	shot_plot.queue_redraw()
+
+
+func _export_recording() -> void:
+	DirAccess.make_dir_recursive_absolute("res://captures")
+	var base = "res://captures/shots_%d" % Time.get_ticks_usec()
+	var error = model.recorder.save_csv(base + ".csv")
+	if error != OK:
+		message_label.text = "记录导出失败：CSV 无法写入"
+		return
+	var file = FileAccess.open(base + ".json", FileAccess.WRITE)
+	if file == null:
+		message_label.text = "CSV 已保存，JSON 无法写入"
+		return
+	file.store_string(JSON.stringify({"summary": model.recorder.summary(), "shots": model.recorder.records,
+		"scenario": _json_settings(model.settings), "stats": model.metrics(),
+		"notes": "position is the physical contact or termination point, not a predicted landing. sample is the panel-local plane crossing in meters; absent samples are excluded from spread statistics."}, "  "))
+	message_label.text = "已导出 CSV + JSON：" + ProjectSettings.globalize_path(base)
 
 
 func _model_selected(path: String) -> void:
@@ -731,6 +882,7 @@ func _export_stats() -> void:
 	var result = model.snapshot()
 	result["scenario"] = _json_settings(model.settings)
 	result["events"] = model.events
+	result["shots"] = model.recorder.records
 	file.store_string(JSON.stringify(result, "  "))
 	message_label.text = "统计已导出：" + ProjectSettings.globalize_path(path)
 
@@ -863,6 +1015,43 @@ func _add_toggle(parent: VBoxContainer, path: String, text: String) -> void:
 	button.text = text
 	parent.add_child(button)
 	fields[path] = button
+
+
+func _add_choice(parent: VBoxContainer, path: String, labels: Array, values: Array) -> void:
+	var input = OptionButton.new()
+	for index in range(labels.size()):
+		input.add_item(labels[index])
+		input.set_item_metadata(index, values[index])
+	parent.add_child(input)
+	fields[path] = input
+
+
+func _tab_column(tabs: TabContainer, title: String) -> VBoxContainer:
+	var scroll = ScrollContainer.new()
+	scroll.name = title
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tabs.add_child(scroll)
+	var column = VBoxContainer.new()
+	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	column.add_theme_constant_override("separation", 8)
+	scroll.add_child(column)
+	return column
+
+
+func _foldout(parent: VBoxContainer, title: String) -> VBoxContainer:
+	var toggle = Button.new()
+	toggle.text = "▸  " + title
+	toggle.toggle_mode = true
+	toggle.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	parent.add_child(toggle)
+	var content = VBoxContainer.new()
+	content.add_theme_constant_override("separation", 6)
+	content.visible = false
+	parent.add_child(content)
+	toggle.toggled.connect(func(open: bool):
+		content.visible = open
+		toggle.text = ("▾  " if open else "▸  ") + title)
+	return content
 
 
 func _section(parent: VBoxContainer, text: String) -> void:
