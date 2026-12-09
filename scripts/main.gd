@@ -9,6 +9,15 @@ const Presets = preload("res://scripts/presets.gd")
 const AimAssist = preload("res://scripts/aim_assist.gd")
 const CameraStream = preload("res://scripts/camera_stream.gd")
 const ShotPlot = preload("res://scripts/shot_plot.gd")
+const SampledAim = preload("res://scripts/sampled_aim.gd")
+const RotationFunction = preload("res://scripts/rotation_function.gd")
+const JnuAimRunner = preload("res://scripts/jnu_aim_runner.gd")
+var sampled_aim = SampledAim.new()
+var function_dialog: Window
+var function_editor: TextEdit
+var function_preview: Control
+var function_feedback: Label
+var function_state: Label
 const ANGLE_FIELDS = ["target.heading", "rune.heading", "target.omega_phase", "target.phase",
 	"target.armor_tilt", "weapon.yaw_std", "weapon.pitch_std", "weapon.yaw_bias", "weapon.pitch_bias"]
 # Millimeter geometry cannot be rounded to centimeters; ordinary controls use two decimals.
@@ -42,6 +51,9 @@ var robot_select: OptionButton
 var team_select: OptionButton
 var camera_resolution: OptionButton
 var remote: CheckButton
+var jnu_aim_toggle: CheckButton
+var jnu_fire_toggle: CheckButton
+var jnu_aim_runner = JnuAimRunner.new()
 var pause_button: Button
 var status_label: Label
 var stats_label: Label
@@ -66,6 +78,8 @@ var capture_requested = false
 var no_ipc = false
 var first_person_image: TextureRect
 var start_remote = false
+var start_jnu_aim = false
+var jnu_auto_fire = true
 var has_graphics = true
 var _ui_elapsed = 0.0
 var _updating_fields = false
@@ -78,6 +92,11 @@ func _ready() -> void:
 			config_path = arg.trim_prefix("--config=")
 		elif arg == "--remote":
 			start_remote = true
+		elif arg == "--jnu-aim":
+			start_jnu_aim = true
+			start_remote = true
+		elif arg == "--no-fire":
+			jnu_auto_fire = false
 		elif arg in ["--no-ipc", "--no-network"]:
 			no_ipc = true
 		elif arg.begins_with("--capture="):
@@ -113,6 +132,8 @@ func _ready() -> void:
 		_build_ui()
 		_load_fields()
 		_connect_live_controls()
+	if start_jnu_aim and bridge.bound:
+		_set_jnu_aim(true)
 	print("Aim Lab ready | session=%s | local_ipc=%s | remote=%s" % [
 		model.session_id, bridge.ipc.directory, bridge.enabled])
 
@@ -150,6 +171,8 @@ func _process(dt: float) -> void:
 
 
 func _exit_tree() -> void:
+	if jnu_aim_runner != null:
+		jnu_aim_runner.stop()
 	if camera_stream != null:
 		camera_stream.close()
 	if bridge != null:
@@ -165,9 +188,12 @@ func _local_command(dt: float) -> void:
 	var typing = focus is LineEdit or focus is TextEdit
 	var focused = DisplayServer.window_is_focused()
 	var was_tracking = tracking_held
+	sampled_aim.update(model)
 	tracking_held = focused and (aim_button.button_pressed or (not typing and Input.is_physical_key_pressed(KEY_F)))
 	tracking_armor = -1
-	var solution: Dictionary = AimAssist.solve(model, model.settings.control.aim_mode == "truth") if tracking_held else {}
+	var solution: Dictionary = {}
+	if tracking_held:
+		solution = sampled_aim.solve(model) if model.settings.control.aim_mode == "estimated" else AimAssist.solve(model, model.settings.control.aim_mode == "truth")
 	if not solution.is_empty():
 		tracking_armor = solution.armor_id
 		yaw_input.value = rad_to_deg(solution.yaw)
@@ -182,7 +208,7 @@ func _local_command(dt: float) -> void:
 		fire = false
 	var command = {"control": true, "fire": fire,
 		"yaw": deg_to_rad(yaw_input.value), "pitch": deg_to_rad(pitch_input.value),
-		"source": ("truth_prediction" if model.settings.control.aim_mode == "truth" else "current_point") if tracking_held else "manual"}
+		"source": {"truth": "truth_prediction", "current": "current_point", "estimated": "sampled_estimate"}[model.settings.control.aim_mode] if tracking_held else "manual"}
 	for key in ["yaw", "pitch", "yaw_vel", "pitch_vel"]:
 		if solution.has(key):
 			command[key] = solution[key]
@@ -192,7 +218,7 @@ func _local_command(dt: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if not has_graphics or not event is InputEventKey or model_dialog.visible:
+	if not has_graphics or not event is InputEventKey or model_dialog.visible or (function_dialog != null and function_dialog.visible):
 		return
 	if event.physical_keycode not in [KEY_SPACE, KEY_F]:
 		return
@@ -210,6 +236,9 @@ func _input(event: InputEvent) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not has_graphics:
+		return
+	var focus = get_viewport().gui_get_focus_owner()
+	if focus is LineEdit or focus is TextEdit or (function_dialog != null and function_dialog.visible):
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
@@ -315,6 +344,10 @@ func _build_ui() -> void:
 	function_controls.add_child(function_input)
 	fields["target.rotation_function"] = function_input
 	_add_button(function_controls, "应用转动函数", func(): _apply_fields("target.rotation_function"))
+	_add_button(function_controls, "展开函数编辑与曲线预览", _open_function_editor)
+	function_state = _label("", 12, Color("91acbb"), true)
+	function_controls.add_child(function_state)
+	function_input.text_changed.connect(_check_function_draft)
 	function_controls.add_child(_label("回车或按钮应用；函数从 t=0 开始。\n角速度限幅 ±50 rad/s。", 12, Color("91acbb"), true))
 	var orientation = _foldout(armor_controls, "装甲姿态角")
 	_add_number(orientation, "target.phase", "初始朝向 / °", -3600, 3600, 1)
@@ -396,9 +429,14 @@ func _build_ui() -> void:
 	armor_model_controls.add_child(_label("参数修改立即生效；修改血量会设置当前血量。", 12, Color("91acbb"), true))
 	_section(column, "操作")
 	var manual_column = column
-	_add_choice(column, "control.aim_mode", ["当前点跟踪（不预测）", "真值预测（理想验证）"], ["current", "truth"])
+	_add_choice(column, "control.aim_mode", ["观测估计（延迟采样）", "当前点跟踪（不预测）", "未来真值（上限对照）"], ["estimated", "current", "truth"])
 	control_label = _label("", 12, Color("ffcf88"), true)
 	column.add_child(control_label)
+	var observation_options = _foldout(settings_column, "模拟观测条件")
+	_add_number(observation_options, "control.sample_hz", "采样频率 / Hz", 5, 120, 1)
+	_add_number(observation_options, "control.observation_delay", "观测延迟 / ms", 0, 500, 1)
+	_add_number(observation_options, "control.position_noise", "位置噪声 σ / mm", 0, 100, 1)
+	observation_options.add_child(_label("仅用于观测估计模式。使用历史位置模拟采样，并非图像检测器。默认 30 Hz / 60 ms / 5 mm 是训练条件。", 12, Color("91acbb"), true))
 	var manual_angles = _foldout(settings_column, "手动云台角度")
 	yaw_input = _manual_angle(manual_angles, "Yaw / °", -180, 180)
 	pitch_input = _manual_angle(manual_angles, "Pitch / ° · 上负", rad_to_deg(model.settings.gimbal.pitch_min), rad_to_deg(model.settings.gimbal.pitch_max))
@@ -416,8 +454,31 @@ func _build_ui() -> void:
 	remote.text = "本机自瞄控制"
 	remote.button_pressed = bridge.enabled
 	remote.disabled = not bridge.bound
-	remote.toggled.connect(func(value): bridge.set_enabled(value))
+	remote.toggled.connect(func(value):
+		if not value and jnu_aim_runner.is_running():
+			jnu_aim_runner.stop()
+			if jnu_aim_toggle != null:
+				jnu_aim_toggle.set_pressed_no_signal(false)
+		bridge.set_enabled(value)
+	)
 	settings_column.add_child(remote)
+	jnu_aim_toggle = CheckButton.new()
+	jnu_aim_toggle.text = "启动 JNU 自瞄 (sim_mpc)"
+	jnu_aim_toggle.button_pressed = jnu_aim_runner.is_running()
+	jnu_aim_toggle.disabled = not bridge.bound
+	jnu_aim_toggle.toggled.connect(func(value): _set_jnu_aim(value))
+	settings_column.add_child(jnu_aim_toggle)
+	jnu_fire_toggle = CheckButton.new()
+	jnu_fire_toggle.text = "JNU 自动开火"
+	jnu_fire_toggle.button_pressed = jnu_auto_fire
+	jnu_fire_toggle.disabled = not bridge.bound
+	jnu_fire_toggle.toggled.connect(func(value):
+		jnu_auto_fire = value
+		if jnu_aim_runner.is_running():
+			_set_jnu_aim(false)
+			_set_jnu_aim(true)
+	)
+	settings_column.add_child(jnu_fire_toggle)
 	pause_button = _add_button(column, "P  暂停", _toggle_pause)
 	_add_button(column, "R  重置", _reset_current)
 	_add_button(column, "V  切换主视角", _toggle_view)
@@ -503,6 +564,7 @@ func _build_ui() -> void:
 	model_dialog.filters = PackedStringArray(["*.glb,*.gltf ; 3D glTF model"])
 	model_dialog.file_selected.connect(_model_selected)
 	ui_root.add_child(model_dialog)
+	_build_function_editor()
 
 
 func _load_fields() -> void:
@@ -528,6 +590,8 @@ func _load_fields() -> void:
 			if path in ANGLE_FIELDS:
 				value = rad_to_deg(value)
 			elif path == "weapon.delay":
+				value *= 1000.0
+			elif path in ["control.observation_delay", "control.position_noise"]:
 				value *= 1000.0
 			elif path == "target.max_health":
 				value = model.max_health
@@ -625,6 +689,8 @@ func _apply_fields(changed_path: String = "") -> void:
 			value = deg_to_rad(value)
 		elif path == "weapon.delay":
 			value /= 1000.0
+		elif path in ["control.observation_delay", "control.position_noise"]:
+			value /= 1000.0
 		_setting_set(s, path, value)
 	if height_changed and not model.is_rune():
 		s.target.center.z = fields["target.center.z"].value + Presets.vertical_half_height(s.target)
@@ -662,6 +728,8 @@ func _apply_fields(changed_path: String = "") -> void:
 	world.update_world()
 	_update_status()
 	message_label.text = "参数已生效 · " + Presets.ROBOTS[s.appearance.robot].label
+	if changed_path == "target.rotation_function":
+		_check_function_draft(fields[changed_path].text)
 
 
 func _reset_current() -> void:
@@ -729,8 +797,8 @@ func _sync_target_controls() -> void:
 	harmonic_controls.visible = model.settings.target.rotation_mode == "sine"
 	function_controls.visible = model.settings.target.rotation_mode == "custom"
 	fields["target.omega"].get_parent().visible = not function_controls.visible
-	aim_button.text = "按住跟踪 / F" if model.settings.control.aim_mode == "current" else "真值预测跟踪 / F"
-	control_label.text = "当前真值点跟踪，无运动提前量。" if model.settings.control.aim_mode == "current" else "使用未来真值，命中率不代表实战效果。"
+	aim_button.text = "未来真值跟踪 / F" if model.settings.control.aim_mode == "truth" else "按住跟踪 / F"
+	control_label.text = {"current": "当前真值点跟踪，无运动提前量。", "truth": "直接读取未来位置与速度：这是理论上限，不是算法命中率。", "estimated": "历史采样 → 匀速估计，无未来轨迹信息。"}[model.settings.control.aim_mode]
 
 
 func _rebuild_outpost() -> void:
@@ -760,10 +828,14 @@ func _update_status() -> void:
 		status_label.text += "  ·  " + ("静止" if not model.settings.target.rotate else {"constant": "匀速", "sine": "正余弦", "custom": "自定义函数"}[model.settings.target.rotation_mode])
 		if model.settings.target.rotate:
 			status_label.text += "  ω %+.2f rad/s" % model.target_angular_velocity(model.time)
-	status_label.text += "  ·  " + ("外部控制" if bridge.enabled else ("真值预测" if model.settings.control.aim_mode == "truth" else "当前点跟踪"))
-	status_label.text += " / " + ("理想弹道" if _ideal_ballistics() else "已加射击误差")
-	stats_label.text = "  命中 %d / %d    %.1f%%    发射 %d    飞行中 %d" % [
+	if jnu_aim_toggle != null and jnu_aim_toggle.button_pressed != jnu_aim_runner.is_running():
+		jnu_aim_toggle.set_pressed_no_signal(jnu_aim_runner.is_running())
+	var control_text = "外部控制 (JNU sim_mpc)" if (bridge.enabled and jnu_aim_runner.is_running()) else ("外部控制" if bridge.enabled else {"current": "当前点", "truth": "未来真值·理论上限", "estimated": "历史观测估计"}[model.settings.control.aim_mode])
+	status_label.text += "  ·  " + control_text
+	status_label.text += " / " + ("无阻力·零散布" if _ideal_ballistics() else "无阻力·含散布")
+	stats_label.text = "  累计命中 %d / %d    %.1f%%    发射 %d    飞行中 %d" % [
 		s.hit, s.resolved, s.hit_rate * 100.0, s.fired, s.in_flight]
+	stats_label.tooltip_text = "本轮累计统计，切换模式不会清空。记录页按来源分组；独立对照请先导出，再按 R 重置。"
 	health_label.text = "  靶车血量 %d / %d HP  ·  %s  ·  累计伤害 %d  ·  击毁 %d" % [
 		model.health, model.max_health, "存活" if model.health > 0 else "已击毁 / 灯条熄灭", s.damage, s.kills]
 	health_label.add_theme_color_override("font_color", Color("5be2d4") if model.health > 0 else Color("ff6a72"))
@@ -792,6 +864,80 @@ func _update_status() -> void:
 
 func _choose_model() -> void:
 	model_dialog.popup_centered_ratio(0.7)
+
+
+func _check_function_draft(source: String) -> void:
+	if function_state == null:
+		return
+	var probe = RotationFunction.new()
+	var problem = probe.configure(source)
+	function_state.text = problem if not problem.is_empty() else ("已应用 · 角速度函数" if source == model.settings.target.rotation_function else "草稿有效，尚未应用")
+	function_state.add_theme_color_override("font_color", Color("ff866b") if not problem.is_empty() else Color("91acbb"))
+
+
+func _build_function_editor() -> void:
+	function_dialog = Window.new()
+	function_dialog.title = "自定义角速度 ω(t)"
+	function_dialog.size = Vector2i(680, 560)
+	function_dialog.min_size = Vector2i(580, 490)
+	function_dialog.transient = true
+	function_dialog.exclusive = true
+	function_dialog.close_requested.connect(func(): function_dialog.hide())
+	add_child(function_dialog)
+	var margin = MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 18)
+	function_dialog.add_child(margin)
+	var column = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 10)
+	column.theme = ui_root.theme
+	margin.add_child(column)
+	column.add_child(_label("输入角速度 ω(t)，单位 rad/s；t 是应用后的秒数。", 15))
+	function_editor = TextEdit.new()
+	function_editor.custom_minimum_size.y = 80
+	function_editor.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	column.add_child(function_editor)
+	function_editor.text_changed.connect(_preview_function)
+	var examples = OptionButton.new()
+	examples.add_item("选择示例（只填入草稿）")
+	for example in ["4", "4 + 2*sin(2*pi*t/3)", "3*cos(t)", "min(2*t, 6)", "1/2 + sin(t)^2"]:
+		examples.add_item(example)
+	examples.item_selected.connect(func(index: int):
+		if index > 0:
+			function_editor.text = examples.get_item_text(index)
+			_preview_function())
+	column.add_child(examples)
+	function_feedback = _label("", 13, Color("91acbb"), true)
+	column.add_child(function_feedback)
+	function_preview = preload("res://scripts/rotation_plot.gd").new()
+	function_preview.custom_minimum_size = Vector2(520, 200)
+	function_preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	column.add_child(function_preview)
+	column.add_child(_label("支持 pi / π、科学计数法、^ 幂运算；1/2 按 0.5 计算。\n仅支持数学表达式，速度限制 ±50 rad/s；修改草稿不影响正在运行的轨迹。", 12, Color("91acbb"), true))
+	_add_button(column, "应用函数并关闭", func():
+		var probe = RotationFunction.new()
+		var problem = probe.configure(function_editor.text)
+		if not problem.is_empty():
+			function_feedback.text = problem
+			return
+		fields["target.rotation_function"].text = function_editor.text.strip_edges()
+		_apply_fields("target.rotation_function")
+		if model.settings.target.rotation_function == fields["target.rotation_function"].text:
+			function_dialog.hide())
+
+
+func _open_function_editor() -> void:
+	function_editor.text = fields["target.rotation_function"].text
+	_preview_function()
+	function_dialog.popup_centered()
+	function_editor.grab_focus()
+
+
+func _preview_function() -> void:
+	var problem: String = function_preview.preview(function_editor.text)
+	function_feedback.text = problem if not problem.is_empty() else "草稿有效 · 0–6 秒速度曲线预览 · 尚未应用"
+	function_feedback.add_theme_color_override("font_color", Color("ff866b") if not problem.is_empty() else Color("5be2d4"))
 
 
 func _ideal_ballistics() -> bool:
@@ -826,7 +972,7 @@ func _update_recording() -> void:
 		lines += "实际落地 %d 发\n地面 x：%.2f ～ %.2f m\n地面 y：%.2f ～ %.2f m\n" % [summary.ground_count,
 			summary.ground_minimum_xy_m[0], summary.ground_maximum_xy_m[0],
 			summary.ground_minimum_xy_m[1], summary.ground_maximum_xy_m[1]]
-	var names = {"truth_prediction": "真值预测", "current_point": "当前点跟踪", "manual": "手动", "external": "外部控制", "external_or_script": "脚本"}
+	var names = {"truth_prediction": "未来真值上限", "sampled_estimate": "历史观测估计", "current_point": "当前点跟踪", "manual": "手动", "external": "外部控制", "external_or_script": "脚本"}
 	for source in summary.sources:
 		var counts: Dictionary = summary.sources[source]
 		lines += "%s：%d/%d，%.2f%%\n" % [names.get(source, source), counts.hits, counts.resolved, float(counts.hits) / counts.resolved * 100]
@@ -834,6 +980,9 @@ func _update_recording() -> void:
 		var last: Dictionary = model.recorder.records.back()
 		var result_names = {"hit": "装甲命中", "body": "结构碰撞", "ground": "实际落地", "expired": "离靶/超时终止"}
 		lines += "最近 #%d：%s\n终点 (%.3f, %.3f, %.3f) m" % [last.id, result_names[last.result], last.position[0], last.position[1], last.position[2]]
+		lines += "\n飞行 %.2f ms · 初速 %.2f m/s" % [last.flight_time * 1000.0, last.actual_speed]
+		if not last.sample.is_empty():
+			lines += "\n板内坐标 (%+.2f, %+.2f) mm" % [last.sample.uv[0] * 1000, last.sample.uv[1] * 1000]
 	recording_detail.text = lines
 	shot_plot.recorder = model.recorder
 	shot_plot.queue_redraw()
@@ -1089,3 +1238,30 @@ func _panel_style(color: Color) -> StyleBoxFlat:
 	style.content_margin_top = 10
 	style.content_margin_bottom = 10
 	return style
+
+
+func _set_jnu_aim(value: bool) -> void:
+	if value:
+		bridge.set_enabled(true)
+		if remote != null:
+			remote.set_pressed_no_signal(bridge.enabled)
+		var result = jnu_aim_runner.start(model.settings.ipc.channel, jnu_auto_fire)
+		var ok = result.get("ok", false)
+		if not ok:
+			bridge.set_enabled(false)
+			if remote != null:
+				remote.set_pressed_no_signal(false)
+			if jnu_aim_toggle != null:
+				jnu_aim_toggle.set_pressed_no_signal(false)
+			push_warning(result.get("message", "启动 JNU 自瞄失败"))
+		if message_label != null:
+			message_label.text = result.get("message", "")
+	else:
+		jnu_aim_runner.stop()
+		bridge.set_enabled(false)
+		if remote != null:
+			remote.set_pressed_no_signal(false)
+		if jnu_aim_toggle != null:
+			jnu_aim_toggle.set_pressed_no_signal(false)
+		if message_label != null:
+			message_label.text = "已停止 JNU 自瞄，切回本地控制"

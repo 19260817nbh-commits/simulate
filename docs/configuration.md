@@ -226,7 +226,10 @@ Godot 参数放在 `--` 前，项目参数放在 `--` 后。例如：
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
-| `control.aim_mode` | `"current"` | `current` 当前真值点跟踪、无提前量；`truth` 使用未来真值预测、仅供理想验证 |
+| `control.aim_mode` | `"estimated"` | `estimated` 延迟采样位置并估计速度；`current` 当前真值点、无提前量；`truth` 读取未来真值，仅供理论上限对照 |
+| `control.sample_hz` | `30.00` | [5,120] Hz，模拟位置采样频率，仅作用于 estimated |
+| `control.observation_delay` | `0.06` | [0,0.5] s，观测延迟，界面以 ms 输入 |
+| `control.position_noise` | `0.005` | [0,0.1] m，各轴位置高斯标准差，界面以 mm 输入 |
 | `recording.enabled` | `true` | 在出膛时决定是否记录该发；关闭不影响物理或总命中统计；R 清空本轮记录 |
 
 ### camera：针孔相机

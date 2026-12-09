@@ -25,6 +25,7 @@ func record(bullet: Dictionary, contact: Dictionary, robot: String, damage: int)
 		"origin": [bullet.origin.x, bullet.origin.y, bullet.origin.z],
 		"velocity": [bullet.velocity.x, bullet.velocity.y, bullet.velocity.z],
 		"sample": sample.duplicate(true), "half_size": bullet.get("half_size", []),
+		"flight_time": contact.time - bullet.born, "gravity": bullet.get("gravity", 0.0),
 		"reason": contact.get("reason", ""), "actual_speed": bullet.velocity.length()}
 	records.append(row)
 	if contact.kind == "ground":

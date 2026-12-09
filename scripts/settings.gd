@@ -27,7 +27,8 @@ static func defaults() -> Dictionary:
 			"yaw_std": 0.0, "pitch_std": 0.0, "speed_std": 0.0,
 			"yaw_bias": 0.0, "pitch_bias": 0.0, "random_seed": 1,
 			"gravity": 9.7833, "lifetime": 3.0, "damage": 20},
-		"control": {"aim_mode": "current"},
+		"control": {"aim_mode": "estimated", "sample_hz": 30.0,
+			"observation_delay": 0.06, "position_noise": 0.005},
 		"recording": {"enabled": true},
 		"camera": {"width": 1440, "height": 1080, "vertical_fov": 45.0,
 			"brightness_gain": 0.4,
@@ -133,6 +134,8 @@ static func validate(s: Dictionary) -> String:
 		"camera.height": [120, 2160], "camera.vertical_fov": [10.0, 120.0],
 		"camera.brightness_gain": [0.0, 4.0],
 		"ipc.state_hz": [1.0, 240.0], "ipc.timeout": [0.05, 2.0],
+		"control.sample_hz": [5.0, 120.0], "control.observation_delay": [0.0, 0.5],
+		"control.position_noise": [0.0, 0.1],
 	}
 	for name in bounds:
 		var parts = name.split(".")
@@ -167,8 +170,8 @@ static func validate(s: Dictionary) -> String:
 		return "Team must be red or blue"
 	if not s.target.rotation_mode in ["constant", "sine", "custom"]:
 		return "Rotation mode must be constant, sine or custom"
-	if not s.control.aim_mode in ["current", "truth"]:
-		return "Aim mode must be current or truth"
+	if not s.control.aim_mode in ["current", "truth", "estimated"]:
+		return "Aim mode must be current, truth or estimated"
 	var function_error = RotationFunction.new().configure(s.target.rotation_function)
 	if not function_error.is_empty():
 		return function_error

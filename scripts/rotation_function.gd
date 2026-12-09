@@ -8,6 +8,32 @@ var expression = Expression.new()
 var error = ""
 var samples = PackedFloat64Array()
 var areas = PackedFloat64Array([0.0])
+var normalized = ""
+
+
+static func normalize(source: String) -> String:
+	var value = source.strip_edges().replace("π", "PI").replace("×", "*").replace("÷", "/").replace("−", "-").replace("，", ",")
+	var assignment = RegEx.new()
+	assignment.compile("^(?:ω|omega|w)\\s*\\(\\s*t\\s*\\)\\s*=\\s*")
+	value = assignment.sub(value, "")
+	var tokens = RegEx.new()
+	tokens.compile("(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[A-Za-z_][A-Za-z_0-9]*|.")
+	var result = ""
+	for token in tokens.search_all(value):
+		var text = token.get_string()
+		if text == "pi":
+			text = "PI"
+		elif text == "tau":
+			text = "TAU"
+		elif text[0] in "0123456789.":
+			# Expression uses integer division for 1/2; all user numbers are real scalars.
+			if text.is_valid_float():
+				var exponent = text.to_lower().split("e")
+				if not exponent[0].contains("."):
+					exponent[0] += ".0"
+				text = "e".join(exponent)
+		result += text
+	return result.replace("^", "**")
 
 
 func configure(source: String) -> String:
@@ -16,16 +42,20 @@ func configure(source: String) -> String:
 	areas = PackedFloat64Array([0.0])
 	if source.is_empty() or source.length() > 256:
 		return "转动函数长度须为 1–256 字符"
+	normalized = normalize(source)
 	var identifiers = RegEx.new()
 	identifiers.compile("[A-Za-z_][A-Za-z_0-9]*")
-	for token in identifiers.search_all(source):
+	# Scientific notation has already been validated as numeric by the tokenizer.
+	var numbers = RegEx.new()
+	numbers.compile("(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+	for token in identifiers.search_all(numbers.sub(normalized, " ", true)):
 		if token.get_string() not in ALLOWED:
 			return "转动函数不支持：" + token.get_string()
 	var characters = RegEx.new()
 	characters.compile("[^A-Za-z_0-9+*/%()., \\t\\r\\n-]")
-	if characters.search(source) != null:
+	if characters.search(normalized) != null:
 		return "转动函数只支持 t、数学函数与算术运算"
-	if expression.parse(source, PackedStringArray(["t"])) != OK:
+	if expression.parse(normalized, PackedStringArray(["t"])) != OK:
 		return "转动函数语法错误：" + expression.get_error_text()
 	for t in [0.0, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0]:
 		speed(t)

@@ -464,6 +464,7 @@ func _spawn(at: float, actual_yaw: float, actual_pitch: float) -> void:
 	var launched_pitch: float = actual_pitch + settings.weapon.pitch_bias + shot_random.randfn(0.0, settings.weapon.pitch_std)
 	var speed = maxf(0.1, settings.weapon.speed + shot_random.randfn(0.0, settings.weapon.speed_std))
 	var bullet = {"id": next_shot_id, "born": at, "origin": origin,
+		"gravity": settings.weapon.gravity,
 		"velocity": forward(launched_yaw, launched_pitch) * speed, "damage": settings.weapon.damage,
 		"source": command.get("source", "external_or_script"), "record": settings.recording.enabled,
 		"robot": settings.appearance.robot,
@@ -481,7 +482,7 @@ func _spawn(at: float, actual_yaw: float, actual_pitch: float) -> void:
 
 func bullet_position(bullet: Dictionary, at: float) -> Vector3:
 	var age = maxf(0.0, at - bullet.born)
-	return bullet.origin + bullet.velocity * age + Vector3(0, 0, -0.5 * settings.weapon.gravity * age * age)
+	return bullet.origin + bullet.velocity * age + Vector3(0, 0, -0.5 * bullet.get("gravity", settings.weapon.gravity) * age * age)
 
 
 func _reference_armor(origin: Vector3, direction: Vector3, at: float) -> int:
@@ -628,7 +629,7 @@ func _finish(bullet: Dictionary, result: Dictionary) -> void:
 	events.append(event)
 	var effect = result.duplicate()
 	effect["id"] = bullet.id
-	effect["velocity"] = bullet.velocity + Vector3(0, 0, -settings.weapon.gravity * (result.time - bullet.born))
+	effect["velocity"] = bullet.velocity + Vector3(0, 0, -bullet.get("gravity", settings.weapon.gravity) * (result.time - bullet.born))
 	impacts.append(effect)
 	if impacts.size() > 80:
 		impacts.pop_front()

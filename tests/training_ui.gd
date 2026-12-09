@@ -32,7 +32,7 @@ func run() -> void:
 	main.no_ipc = true
 	root.add_child(main)
 	main.model.paused = true
-	check(main.model.settings.control.aim_mode == "current", "current point tracking is the honest default")
+	check(main.model.settings.control.aim_mode == "estimated", "delayed sampled estimation is the default")
 	check(main.ui_tabs.get_tab_count() == 3, "recorder is a dedicated third tab")
 	var intrinsics: Array = main.model.camera_observation().K.duplicate()
 	var lower: float = Presets.lower_edge(main.model.settings.target)
@@ -63,7 +63,7 @@ func run() -> void:
 	root.size = Vector2i(1440, 900)
 	main._load_error_example()
 	check(is_equal_approx(main.model.settings.weapon.yaw_std, deg_to_rad(0.25)), "error example sets actual physical dispersion")
-	check(main.status_label.text.contains("已加射击误差"), "HUD labels shot error settings")
+	check(main.status_label.text.contains("含散布"), "HUD labels shot error settings")
 	var settings: Dictionary = main.model.settings.duplicate(true)
 	settings.target.rotate = false
 	settings.target.phase = PI

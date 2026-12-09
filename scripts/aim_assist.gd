@@ -56,20 +56,38 @@ static func _candidate(model: RefCounted, index: int, at: float, predict: bool) 
 
 static func _ballistic(settings: Dictionary, delta: Vector3) -> Dictionary:
 	var horizontal = Vector2(delta.x, delta.y).length()
-	var elevation = atan2(delta.z, horizontal)
 	var speed: float = settings.weapon.speed
 	var gravity: float = settings.weapon.gravity
-	for _iteration in range(8):
-		var distance = horizontal - settings.gimbal.barrel_length * cos(elevation)
-		var height = delta.z - settings.gimbal.barrel_length * sin(elevation)
-		if distance <= 0.0:
+	var barrel: float = settings.gimbal.barrel_length
+	if delta.length() <= barrel or horizontal < 1e-8:
+		return {}
+	var flight = (delta.length() - barrel) / speed
+	if gravity > 1e-9:
+		# Solve |delta + g*t²/2| = barrel + speed*t for the first positive time.
+		# Bracket the minimum first: fixed-angle iteration can oscillate near the muzzle.
+		var lo = 0.0
+		var hi = 2.0 * speed / gravity + sqrt(2.0 * absf(delta.z) / gravity) + 1.0
+		for iteration in range(56):
+			var t = (lo + hi) * 0.5
+			var vertical = delta.z + 0.5 * gravity * t * t
+			var derivative = gravity * t * vertical / sqrt(horizontal * horizontal + vertical * vertical) - speed
+			if derivative < 0.0:
+				lo = t
+			else:
+				hi = t
+		var minimum = (lo + hi) * 0.5
+		var vertical = delta.z + 0.5 * gravity * minimum * minimum
+		if sqrt(horizontal * horizontal + vertical * vertical) - barrel - speed * minimum > 1e-9:
 			return {}
-		if gravity < 1e-9:
-			elevation = atan2(height, distance)
-		else:
-			var discriminant = pow(speed, 4) - gravity * (gravity * distance * distance + 2.0 * height * speed * speed)
-			if discriminant < 0.0:
-				return {}
-			elevation = atan((speed * speed - sqrt(discriminant)) / (gravity * distance))
-	var flight = (horizontal - settings.gimbal.barrel_length * cos(elevation)) / (speed * cos(elevation))
+		lo = 0.0
+		hi = minimum
+		for iteration in range(56):
+			var t = (lo + hi) * 0.5
+			vertical = delta.z + 0.5 * gravity * t * t
+			if sqrt(horizontal * horizontal + vertical * vertical) > barrel + speed * t:
+				lo = t
+			else:
+				hi = t
+		flight = (lo + hi) * 0.5
+	var elevation = atan2(delta.z + 0.5 * gravity * flight * flight, horizontal)
 	return {"yaw": atan2(delta.y, delta.x), "pitch": -elevation, "flight_time": flight}
