@@ -12,6 +12,7 @@ const ShotPlot = preload("res://scripts/shot_plot.gd")
 const SampledAim = preload("res://scripts/sampled_aim.gd")
 const RotationFunction = preload("res://scripts/rotation_function.gd")
 const JnuAimRunner = preload("res://scripts/jnu_aim_runner.gd")
+const AimbotConnectionPanel = preload("res://scripts/aimbot_connection_panel.gd")
 var sampled_aim = SampledAim.new()
 var function_dialog: Window
 var function_editor: TextEdit
@@ -52,8 +53,15 @@ var team_select: OptionButton
 var camera_resolution: OptionButton
 var remote: CheckButton
 var jnu_aim_toggle: CheckButton
-var jnu_fire_toggle: CheckButton
+var jnu_aim_switch: CheckButton
+var jnu_fire_select: OptionButton
+var jnu_fire_gate_spin: SpinBox
+var jnu_manual_fire_btn: Button
+var jnu_telemetry_label: Label
+var jnu_status_badge: Label
 var jnu_aim_runner = JnuAimRunner.new()
+var aim_connection_panel: VBoxContainer
+var aim_connection_toggle: Button
 var pause_button: Button
 var status_label: Label
 var stats_label: Label
@@ -120,6 +128,7 @@ func _ready() -> void:
 			return
 	else:
 		bridge.model = model
+	bridge.jnu_fire_mode = "auto" if jnu_auto_fire else "off"
 	bridge.set_enabled(start_remote)
 	has_graphics = DisplayServer.get_name() != "headless"
 	if has_graphics:
@@ -149,6 +158,11 @@ func _process(dt: float) -> void:
 	if model == null:
 		return
 	wall_elapsed += dt
+	if jnu_manual_fire_btn != null:
+		var manual_pressed = jnu_manual_fire_btn.button_pressed
+		if bridge.jnu_manual_fire != manual_pressed:
+			bridge.jnu_manual_fire = manual_pressed
+			bridge.publish_state()
 	if not no_ipc:
 		bridge.poll(dt)
 	if has_graphics:
@@ -269,18 +283,32 @@ func _build_ui() -> void:
 	var font = SystemFont.new()
 	font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "DejaVu Sans"])
 	theme_value.default_font = font
-	theme_value.default_font_size = 15
+	theme_value.default_font_size = 14
 	theme_value.set_color("font_color", "Label", Color("d5e2e9"))
 	for type_name in ["Button", "OptionButton", "SpinBox", "CheckButton"]:
 		theme_value.set_color("font_color", type_name, Color("d5e2e9"))
 	for state in ["normal", "hover", "pressed", "focus"]:
-		var style = _panel_style(Color("203647") if state != "hover" else Color("2d4c5d"))
+		var style = _panel_style(Color("1b2a39") if state != "hover" else Color("263b4d"))
 		style.content_margin_left = 12
 		style.content_margin_right = 12
-		style.content_margin_top = 7
-		style.content_margin_bottom = 7
+		style.content_margin_top = 6
+		style.content_margin_bottom = 6
 		theme_value.set_stylebox(state, "Button", style)
 		theme_value.set_stylebox(state, "OptionButton", style)
+	var tab_style = _panel_style(Color("203343"))
+	tab_style.content_margin_left = 12
+	tab_style.content_margin_right = 12
+	theme_value.set_stylebox("tab_selected", "TabContainer", tab_style)
+	theme_value.set_stylebox("tab_unselected", "TabContainer", _panel_style(Color("121e2a")))
+	theme_value.set_stylebox("panel", "TabContainer", StyleBoxEmpty.new())
+	for type_name in ["LineEdit", "TextEdit", "SpinBox"]:
+		theme_value.set_color("font_color", type_name, Color("d5e2e9"))
+		theme_value.set_color("caret_color", type_name, Color("5bd6c4"))
+	var edit_style = _panel_style(Color("0c1721"))
+	edit_style.content_margin_top = 6
+	edit_style.content_margin_bottom = 6
+	theme_value.set_stylebox("normal", "LineEdit", edit_style)
+	theme_value.set_stylebox("normal", "TextEdit", edit_style)
 	ui_root.theme = theme_value
 	first_person_image = TextureRect.new()
 	first_person_image.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -296,19 +324,20 @@ func _build_ui() -> void:
 	sidebar.offset_top = 18
 	sidebar.offset_bottom = -18
 	sidebar.offset_left = 18
-	sidebar.offset_right = 378
+	sidebar.offset_right = 338
 	sidebar.add_theme_stylebox_override("panel", _panel_style(Color(0.035, 0.07, 0.11, 0.97)))
 	ui_root.add_child(sidebar)
 	var margin = MarginContainer.new()
 	for name in ["margin_left", "margin_right", "margin_top", "margin_bottom"]:
-		margin.add_theme_constant_override(name, 16)
+		margin.add_theme_constant_override(name, 14)
 	sidebar.add_child(margin)
 	ui_tabs = TabContainer.new()
 	margin.add_child(ui_tabs)
 	var column = _tab_column(ui_tabs, "训练")
 	var settings_column = _tab_column(ui_tabs, "设置")
 	var record_column = _tab_column(ui_tabs, "记录")
-	column.add_child(_label("AIM LAB  /  自瞄训练", 20, Color("5be2d4")))
+	column.add_child(_label("AIM LAB", 22, Color("e4eff4")))
+	column.add_child(_label("仿真训练场", 12, Color("829aab")))
 	_section(column, "目标")
 	robot_select = OptionButton.new()
 	for robot in Presets.ROBOTS:
@@ -451,7 +480,7 @@ func _build_ui() -> void:
 	fire_button.keep_pressed_outside = true
 	manual_column.add_child(fire_button)
 	remote = CheckButton.new()
-	remote.text = "本机自瞄控制"
+	remote.text = "本机外部 IPC 控制"
 	remote.button_pressed = bridge.enabled
 	remote.disabled = not bridge.bound
 	remote.toggled.connect(func(value):
@@ -462,26 +491,20 @@ func _build_ui() -> void:
 		bridge.set_enabled(value)
 	)
 	settings_column.add_child(remote)
-	jnu_aim_toggle = CheckButton.new()
-	jnu_aim_toggle.text = "启动 JNU 自瞄 (sim_mpc)"
-	jnu_aim_toggle.button_pressed = jnu_aim_runner.is_running()
-	jnu_aim_toggle.disabled = not bridge.bound
-	jnu_aim_toggle.toggled.connect(func(value): _set_jnu_aim(value))
-	settings_column.add_child(jnu_aim_toggle)
-	jnu_fire_toggle = CheckButton.new()
-	jnu_fire_toggle.text = "JNU 自动开火"
-	jnu_fire_toggle.button_pressed = jnu_auto_fire
-	jnu_fire_toggle.disabled = not bridge.bound
-	jnu_fire_toggle.toggled.connect(func(value):
-		jnu_auto_fire = value
-		if jnu_aim_runner.is_running():
-			_set_jnu_aim(false)
-			_set_jnu_aim(true)
-	)
-	settings_column.add_child(jnu_fire_toggle)
-	pause_button = _add_button(column, "P  暂停", _toggle_pause)
-	_add_button(column, "R  重置", _reset_current)
-	_add_button(column, "V  切换主视角", _toggle_view)
+	var quick_actions = HBoxContainer.new()
+	quick_actions.add_theme_constant_override("separation", 6)
+	column.add_child(quick_actions)
+	pause_button = Button.new()
+	pause_button.text = "暂停 P"
+	pause_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pause_button.pressed.connect(_toggle_pause)
+	quick_actions.add_child(pause_button)
+	for action in [["重置 R", _reset_current], ["视角 V", _toggle_view]]:
+		var button = Button.new()
+		button.text = action[0]
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.pressed.connect(action[1])
+		quick_actions.add_child(button)
 	_section(settings_column, "保存与导出")
 	_add_button(settings_column, "保存当前配置", _save_config)
 	_add_button(settings_column, "导出统计与事件", _export_stats)
@@ -500,9 +523,9 @@ func _build_ui() -> void:
 	record_column.add_child(_label("本轮统计在 R 重置时清空，请先导出。\n离靶终止点不是实际地面落点。", 12, Color("ffcf88"), true))
 	column.add_child(_label("方向键调云台 · 右键拖动 · 滚轮缩放", 12, Color("91acbb"), true))
 	var header = PanelContainer.new()
-	header.position = Vector2(396, 18)
+	header.position = Vector2(356, 18)
 	header.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	header.offset_left = 396
+	header.offset_left = 356
 	header.offset_right = -18
 	header.offset_top = 18
 	header.offset_bottom = 130
@@ -513,7 +536,7 @@ func _build_ui() -> void:
 	header.add_child(header_column)
 	status_label = _label("", 14, Color("5be2d4"))
 	header_column.add_child(status_label)
-	stats_label = _label("", 20)
+	stats_label = _label("", 19)
 	header_column.add_child(stats_label)
 	health_label = _label("", 14, Color("5be2d4"))
 	header_column.add_child(health_label)
@@ -527,7 +550,7 @@ func _build_ui() -> void:
 	ui_root.add_child(picture)
 	var picture_column = VBoxContainer.new()
 	picture.add_child(picture_column)
-	picture_column.add_child(_label("云台相机  /  CAMERA", 13, Color("91acbb")))
+	picture_column.add_child(_label("云台相机", 12, Color("91acbb")))
 	var frame = TextureRect.new()
 	frame.texture = world.sensor_viewport.get_texture()
 	frame.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -538,13 +561,14 @@ func _build_ui() -> void:
 	var sensor_reticle = Reticle.new()
 	sensor_reticle.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	frame.add_child(sensor_reticle)
+	_build_jnu_panel()
 	main_reticle = Reticle.new()
 	main_reticle.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	main_reticle.visible = world.first_person
 	ui_root.add_child(main_reticle)
 	var footer = PanelContainer.new()
 	footer.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	footer.offset_left = 396
+	footer.offset_left = 356
 	footer.offset_right = -18
 	footer.offset_top = -86
 	footer.offset_bottom = -18
@@ -555,7 +579,7 @@ func _build_ui() -> void:
 	event_label = _label("", 14)
 	settings_column.add_child(event_label)
 	event_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	footer_column.add_child(_label("F 跟踪   ·   Space 发射   ·   P 暂停   ·   R 重置   ·   V 视角", 13, Color("91acbb"), true))
+	footer_column.add_child(_label("P 暂停   ·   R 重置   ·   V 视角", 12, Color("829aab"), true))
 	message_label = _label("RM 坐标：x 前 / y 左 / z 上 · Pitch 向下为正", 13, Color("91acbb"), true)
 	footer_column.add_child(message_label)
 	model_dialog = FileDialog.new()
@@ -737,7 +761,7 @@ func _reset_current() -> void:
 	bridge.reset_session()
 	if has_graphics:
 		world.rebuild_target()
-		pause_button.text = "P  暂停"
+		pause_button.text = "暂停 P"
 		yaw_input.value = rad_to_deg(model.yaw)
 		pitch_input.value = rad_to_deg(model.pitch)
 
@@ -747,7 +771,7 @@ func _toggle_pause() -> void:
 	model.stop()
 	model.session_id = "%d-%d" % [Time.get_ticks_usec(), randi()]
 	bridge.reset_session()
-	pause_button.text = "P  继续" if model.paused else "P  暂停"
+	pause_button.text = "继续 P" if model.paused else "暂停 P"
 
 
 func _toggle_view() -> void:
@@ -830,13 +854,16 @@ func _update_status() -> void:
 			status_label.text += "  ω %+.2f rad/s" % model.target_angular_velocity(model.time)
 	if jnu_aim_toggle != null and jnu_aim_toggle.button_pressed != jnu_aim_runner.is_running():
 		jnu_aim_toggle.set_pressed_no_signal(jnu_aim_runner.is_running())
-	var control_text = "外部控制 (JNU sim_mpc)" if (bridge.enabled and jnu_aim_runner.is_running()) else ("外部控制" if bridge.enabled else {"current": "当前点", "truth": "未来真值·理论上限", "estimated": "历史观测估计"}[model.settings.control.aim_mode])
+	_update_jnu_telemetry()
+	var control_text = "自瞄控制" if (bridge.enabled and (jnu_aim_runner.is_running() or not bridge.telemetry.is_empty())) else ("外部控制" if bridge.enabled else {"current": "当前点", "truth": "未来真值·理论上限", "estimated": "历史观测估计"}[model.settings.control.aim_mode])
 	status_label.text += "  ·  " + control_text
-	status_label.text += " / " + ("无阻力·零散布" if _ideal_ballistics() else "无阻力·含散布")
-	stats_label.text = "  累计命中 %d / %d    %.1f%%    发射 %d    飞行中 %d" % [
+	status_label.tooltip_text = bridge.status + " · " + ("无阻力·零散布" if _ideal_ballistics() else "无阻力·含散布")
+	status_label.clip_text = true
+	health_label.clip_text = true
+	stats_label.text = "命中 %d / %d    %.1f%%     发射 %d    在途 %d" % [
 		s.hit, s.resolved, s.hit_rate * 100.0, s.fired, s.in_flight]
 	stats_label.tooltip_text = "本轮累计统计，切换模式不会清空。记录页按来源分组；独立对照请先导出，再按 R 重置。"
-	health_label.text = "  靶车血量 %d / %d HP  ·  %s  ·  累计伤害 %d  ·  击毁 %d" % [
+	health_label.text = "生命 %d / %d HP  ·  %s  ·  伤害 %d  ·  击毁 %d" % [
 		model.health, model.max_health, "存活" if model.health > 0 else "已击毁 / 灯条熄灭", s.damage, s.kills]
 	health_label.add_theme_color_override("font_color", Color("5be2d4") if model.health > 0 else Color("ff6a72"))
 	if model.is_outpost():
@@ -877,6 +904,7 @@ func _check_function_draft(source: String) -> void:
 
 func _build_function_editor() -> void:
 	function_dialog = Window.new()
+	function_dialog.visible = false
 	function_dialog.title = "自定义角速度 ω(t)"
 	function_dialog.size = Vector2i(680, 560)
 	function_dialog.min_size = Vector2i(580, 490)
@@ -1230,9 +1258,9 @@ func _label(text: String, font_size: int, color: Color = Color("d5e2e9"), wrap: 
 func _panel_style(color: Color) -> StyleBoxFlat:
 	var style = StyleBoxFlat.new()
 	style.bg_color = color
-	style.border_color = Color("284353")
+	style.border_color = Color("253646")
 	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
+	style.set_corner_radius_all(12)
 	style.content_margin_left = 14
 	style.content_margin_right = 14
 	style.content_margin_top = 10
@@ -1265,3 +1293,159 @@ func _set_jnu_aim(value: bool) -> void:
 			jnu_aim_toggle.set_pressed_no_signal(false)
 		if message_label != null:
 			message_label.text = "已停止 JNU 自瞄，切回本地控制"
+	_update_jnu_telemetry()
+
+
+func _accent_button(button: Button) -> void:
+	for state in ["normal", "hover", "pressed"]:
+		var style = _panel_style(Color("153e43") if state == "normal" else Color("1e5559"))
+		style.border_color = Color("367a7d")
+		style.content_margin_top = 8
+		style.content_margin_bottom = 8
+		button.add_theme_stylebox_override(state, style)
+	button.add_theme_color_override("font_color", Color("d4fff5"))
+
+
+func _build_jnu_panel() -> void:
+	var panel = PanelContainer.new()
+	panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	panel.offset_left = -338
+	panel.offset_right = -18
+	panel.offset_top = 404
+	panel.anchor_bottom = 1.0
+	panel.offset_bottom = -110
+	panel.add_theme_stylebox_override("panel", _panel_style(Color(0.04, 0.075, 0.11, 0.97)))
+	ui_root.add_child(panel)
+	var scroll = ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	panel.add_child(scroll)
+	var box = VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", 10)
+	scroll.add_child(box)
+	var heading = HBoxContainer.new()
+	heading.add_theme_constant_override("separation", 8)
+	box.add_child(heading)
+	var title = _label("自瞄", 16, Color("e4eff4"))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	heading.add_child(title)
+	jnu_status_badge = _label("未连接", 12, Color("829aab"))
+	heading.add_child(jnu_status_badge)
+	aim_connection_toggle = Button.new()
+	aim_connection_toggle.text = "连接设置"
+	aim_connection_toggle.tooltip_text = "修改程序路径、配置与构建命令"
+	aim_connection_toggle.toggle_mode = true
+	heading.add_child(aim_connection_toggle)
+
+	aim_connection_panel = AimbotConnectionPanel.new()
+	box.add_child(aim_connection_panel)
+	aim_connection_panel.setup(self)
+	aim_connection_panel.visible = false
+	var controls = VBoxContainer.new()
+	controls.add_theme_constant_override("separation", 10)
+	box.add_child(controls)
+	aim_connection_toggle.toggled.connect(func(opened: bool):
+		aim_connection_panel.visible = opened
+		controls.visible = not opened
+		aim_connection_toggle.text = "返回" if opened else "连接设置"
+		panel.offset_top = 150 if opened else 404)
+
+	var connection_row = HBoxContainer.new()
+	controls.add_child(connection_row)
+	jnu_aim_toggle = CheckButton.new()
+	jnu_aim_toggle.text = "连接程序"
+	jnu_aim_toggle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	jnu_aim_toggle.button_pressed = jnu_aim_runner.is_running()
+	jnu_aim_toggle.disabled = not bridge.bound
+	jnu_aim_toggle.toggled.connect(func(value: bool): _set_jnu_aim(value))
+	connection_row.add_child(jnu_aim_toggle)
+	jnu_aim_switch = CheckButton.new()
+	jnu_aim_switch.text = "瞄准跟随"
+	jnu_aim_switch.button_pressed = bridge.jnu_aim
+	jnu_aim_switch.disabled = not bridge.bound
+	jnu_aim_switch.toggled.connect(func(value: bool):
+		bridge.jnu_aim = value
+		bridge.publish_state())
+	connection_row.add_child(jnu_aim_switch)
+
+	jnu_fire_select = OptionButton.new()
+	jnu_fire_select.add_item("自动发射")
+	jnu_fire_select.set_item_metadata(0, "auto")
+	jnu_fire_select.add_item("手动发射")
+	jnu_fire_select.set_item_metadata(1, "off")
+	jnu_fire_select.add_item("持续连发")
+	jnu_fire_select.set_item_metadata(2, "force")
+	jnu_fire_select.tooltip_text = "手动模式只在按住发射按钮时射击；自动模式由程序判断开火时机。"
+	jnu_fire_select.selected = 0 if jnu_auto_fire else 1
+	jnu_fire_select.disabled = not bridge.bound
+	jnu_fire_select.item_selected.connect(func(idx: int):
+		bridge.jnu_fire_mode = str(jnu_fire_select.get_item_metadata(idx))
+		bridge.publish_state())
+	controls.add_child(jnu_fire_select)
+
+	jnu_manual_fire_btn = Button.new()
+	jnu_manual_fire_btn.text = "按住发射"
+	jnu_manual_fire_btn.tooltip_text = "保持瞄准跟随，按住发射；松开立即停火。"
+	jnu_manual_fire_btn.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
+	jnu_manual_fire_btn.keep_pressed_outside = true
+	jnu_manual_fire_btn.disabled = not bridge.bound
+	_accent_button(jnu_manual_fire_btn)
+	controls.add_child(jnu_manual_fire_btn)
+	jnu_telemetry_label = _label("", 12, Color("91acbb"), true)
+	controls.add_child(jnu_telemetry_label)
+	var options = _foldout(controls, "高级控制")
+	var gate_row = HBoxContainer.new()
+	gate_row.add_child(_label("开火误差 / °", 12, Color("91acbb")))
+	jnu_fire_gate_spin = SpinBox.new()
+	jnu_fire_gate_spin.min_value = 0.1
+	jnu_fire_gate_spin.max_value = 10.0
+	jnu_fire_gate_spin.step = 0.1
+	jnu_fire_gate_spin.value = bridge.jnu_fire_gate_deg
+	jnu_fire_gate_spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	jnu_fire_gate_spin.editable = bridge.bound
+	jnu_fire_gate_spin.value_changed.connect(func(val: float):
+		bridge.jnu_fire_gate_deg = val
+		bridge.publish_state())
+	gate_row.add_child(jnu_fire_gate_spin)
+	options.add_child(gate_row)
+	_update_jnu_telemetry()
+
+
+func _update_jnu_telemetry() -> void:
+	if jnu_telemetry_label == null:
+		return
+	if jnu_status_badge != null:
+		var active = not bridge.telemetry.is_empty() and (Time.get_ticks_usec() - bridge.last_telemetry_usec) < 1200000
+		jnu_status_badge.text = "已连接" if active else ("连接中" if jnu_aim_runner.is_running() else "未连接")
+		jnu_status_badge.add_theme_color_override("font_color", Color("5bd6c4") if active else Color("829aab"))
+	if not bridge.bound:
+		jnu_telemetry_label.text = "本机 IPC 未启用"
+		jnu_telemetry_label.add_theme_color_override("font_color", Color("91acbb"))
+		return
+	var fresh_telemetry = not bridge.telemetry.is_empty() and (Time.get_ticks_usec() - bridge.last_telemetry_usec) < 1200000
+	if bridge.enabled and fresh_telemetry:
+		var t = bridge.telemetry
+		var st = str(t.get("status", "-"))
+		if st == "loading_engine":
+			jnu_telemetry_label.text = "模型加载中，首次启动需要一些时间…"
+			jnu_telemetry_label.add_theme_color_override("font_color", Color("ffcf88"))
+			return
+		var err = float(t.get("err_deg", 999.0))
+		var err_str = "%.2f°" % err if err < 180.0 else "--"
+		var state_name: String = {"tracking": "正在跟踪", "detecting": "搜索目标", "temp_lost": "短暂丢失", "lost": "搜索目标"}.get(st, st)
+		jnu_telemetry_label.text = "%s  ·  %.0f FPS\n检测 %d  ·  误差 %s  ·  %s" % [
+			state_name, float(t.get("fps", 0.0)), int(t.get("last_det", 0)), err_str,
+			"发射中" if bool(t.get("fire", false)) else "停火"]
+		jnu_telemetry_label.add_theme_color_override("font_color", Color("5be2d4") if st == "tracking" else Color("ffcf88"))
+		return
+	if jnu_aim_runner.was_started and not jnu_aim_runner.is_running():
+		var tail = jnu_aim_runner.tail_log(2)
+		jnu_telemetry_label.text = "sim_mpc 已退出" + (":\n" + tail if not tail.is_empty() else "（查看 /tmp/sim_mpc_*.log）")
+		jnu_telemetry_label.add_theme_color_override("font_color", Color("ff866b"))
+		return
+	if bridge.enabled:
+		jnu_telemetry_label.text = "等待视觉程序连接…"
+		jnu_telemetry_label.add_theme_color_override("font_color", Color("ffcf88"))
+	else:
+		jnu_telemetry_label.text = "打开「连接程序」开始检测与跟踪。"
+		jnu_telemetry_label.add_theme_color_override("font_color", Color("91acbb"))

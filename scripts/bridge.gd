@@ -17,6 +17,12 @@ var rejected = 0
 var elapsed = 0.0
 var interval = 1.0 / 60.0
 var config: Dictionary
+var jnu_aim = true
+var jnu_fire_mode = "auto"
+var jnu_manual_fire = false
+var jnu_fire_gate_deg = 1.5
+var telemetry: Dictionary = {}
+var last_telemetry_usec = 0
 
 
 func setup(simulation: RefCounted) -> Error:
@@ -40,6 +46,10 @@ func set_enabled(value: bool) -> void:
 	last_receive_usec = 0
 	model.stop()
 	status = "等待外部指令" if enabled else "本地手动控制"
+	if not enabled:
+		telemetry = {}
+	if bound:
+		publish_state()
 
 
 func reset_session() -> void:
@@ -57,6 +67,9 @@ func poll(wall_dt: float) -> void:
 		if not packet.is_empty() and identity != last_command:
 			last_command = identity
 			if packet.get("publisher_id") == publisher_id:
+				if packet.get("telemetry") is Dictionary:
+					telemetry = packet.get("telemetry")
+					last_telemetry_usec = Time.get_ticks_usec()
 				accept_command(packet, Time.get_ticks_usec())
 			else:
 				rejected += 1
@@ -64,14 +77,29 @@ func poll(wall_dt: float) -> void:
 	elapsed += wall_dt
 	if bound and elapsed >= interval:
 		elapsed = fmod(elapsed, interval)
-		publication += 1
-		var state = model.snapshot()
-		state["wall_unix_sec"] = Time.get_unix_time_from_system()
-		state["publication"] = publication
-		state["publisher_id"] = publisher_id
-		state["ipc"] = {"enabled": enabled, "status": status,
-			"last_seq": last_sequence, "received": received, "rejected": rejected}
-		ipc.write_json("state.json", state)
+		publish_state()
+
+
+func publish_state() -> void:
+	if not bound or model == null:
+		return
+	publication += 1
+	var state = model.snapshot()
+	state["wall_unix_sec"] = Time.get_unix_time_from_system()
+	state["publication"] = publication
+	state["publisher_id"] = publisher_id
+	state["ipc"] = {
+		"enabled": enabled,
+		"status": status,
+		"last_seq": last_sequence,
+		"received": received,
+		"rejected": rejected,
+		"jnu_aim": jnu_aim,
+		"jnu_fire_mode": jnu_fire_mode,
+		"jnu_manual_fire": jnu_manual_fire,
+		"jnu_fire_gate_deg": jnu_fire_gate_deg
+	}
+	ipc.write_json("state.json", state)
 
 
 func accept_command(value: Variant, now_usec: int) -> bool:

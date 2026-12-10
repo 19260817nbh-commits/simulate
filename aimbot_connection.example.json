@@ -1,0 +1,7 @@
+{
+  "project_dir": "JNU_vision_26_OrinNX",
+  "program": "build_sim/sim_mpc",
+  "config": "configs/sim.yaml",
+  "build_command": "bash \"$AIMBOT_BUILD_SCRIPT\"",
+  "debug_draw": false
+}

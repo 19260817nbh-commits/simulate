@@ -7,3 +7,8 @@ __pycache__/
 *.tmp
 .tools/
 /request.json
+
+# Machine-local dependencies and connection choices
+.deps/
+.logs/
+/aimbot_connection.json
