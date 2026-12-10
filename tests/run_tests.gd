@@ -158,8 +158,13 @@ func _test_spacing() -> void:
 	var s = Settings.defaults()
 	approx(Presets.extent(s.target), 0.55, 1e-7, "default rotation envelope is 550 mm")
 	approx(Presets.lower_edge(s.target), 0.2, 1e-7, "default base lower edge is 200 mm")
-	approx(s.target.height_difference, -0.1, 1e-9, "default pair offset is -100 mm")
-	approx(Presets.lower_edge(s.target) + s.target.height_difference, 0.1, 1e-7, "other pair lower edge is 100 mm")
+	approx(s.target.height_difference, 0.0, 1e-9, "default armor pairs have equal height")
+	approx(Presets.lower_edge(s.target) + s.target.height_difference, 0.2, 1e-7, "both pairs have the same 200 mm lower edge")
+	for scene in [Settings.defaults(), Settings.load_file("res://configs/default.cfg").settings]:
+		var same_height = Simulation.new(scene)
+		for index in range(1, 4):
+			approx(same_height.armor_pose(index, 0.0).center.z,
+				same_height.armor_pose(0, 0.0).center.z, 1e-9, "default armor centers share one height")
 	var config = Settings.load_file("res://configs/default.cfg")
 	approx(Presets.extent(config.settings.target), 0.55, 1e-7, "default file uses 550 mm envelope")
 	approx(Presets.lower_edge(config.settings.target), 0.2, 1e-7, "default file uses 200 mm lower edge")

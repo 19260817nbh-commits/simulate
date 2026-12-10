@@ -14,7 +14,7 @@ static func defaults() -> Dictionary:
 			"rotation_mode": "constant", "omega_amplitude": 2.0,
 			"omega_period": 2.0, "omega_phase": 0.0,
 			"rotation_function": "4 + 2*sin(2*PI*t/3)",
-			"phase": PI, "radius": 0.0, "height_difference": -0.1,
+			"phase": PI, "radius": 0.0, "height_difference": 0.0,
 			"armor_width": 0.135, "armor_height": 0.125, "armor_tilt": PI / 12.0,
 			"lightbar_spacing": 0.135, "lightbar_length": 0.056,
 			"module_width": 0.140, "module_height": 0.125, "max_health": -1},

@@ -8,6 +8,7 @@ var expression = Expression.new()
 var error = ""
 var samples = PackedFloat64Array()
 var areas = PackedFloat64Array([0.0])
+var speed_bounds = PackedFloat64Array()
 var normalized = ""
 
 
@@ -40,6 +41,7 @@ func configure(source: String) -> String:
 	error = ""
 	samples.clear()
 	areas = PackedFloat64Array([0.0])
+	speed_bounds.clear()
 	if source.is_empty() or source.length() > 256:
 		return "转动函数长度须为 1–256 字符"
 	normalized = normalize(source)
@@ -75,6 +77,29 @@ func speed(t: float) -> float:
 func angle(t: float) -> float:
 	t = maxf(t, 0.0)
 	var index = int(floor(t / STEP))
+	_ensure_cells(index)
+	var a = samples[index * 2]
+	var b = samples[index * 2 + 1]
+	var c = samples[index * 2 + 2]
+	var fraction = (t - index * STEP) / STEP
+	# Integral of the quadratic through start/mid/end (composite Simpson rule).
+	return areas[index] + STEP * (a * fraction + (-3.0 * a + 4.0 * b - c) * fraction * fraction / 2.0
+		+ (2.0 * a - 4.0 * b + 2.0 * c) * fraction * fraction * fraction / 3.0)
+
+
+# Bound the derivative of the same interpolated trajectory used by angle().
+# Checking only speed() at the step endpoints can miss peaks and reversals.
+func max_speed(from: float, to: float) -> float:
+	var first = int(floor(maxf(minf(from, to), 0.0) / STEP))
+	var last = int(floor(maxf(maxf(from, to), 0.0) / STEP))
+	_ensure_cells(last)
+	var bound = 0.0
+	for cell in range(first, last + 1):
+		bound = maxf(bound, speed_bounds[cell])
+	return bound
+
+
+func _ensure_cells(index: int) -> void:
 	if samples.is_empty():
 		samples.append(speed(0.0))
 	# Fixed sampling makes future queries and collision substeps share the same trajectory.
@@ -86,10 +111,13 @@ func angle(t: float) -> float:
 		samples.append(middle)
 		samples.append(end)
 		areas.append(areas[cell] + STEP * (start + 4.0 * middle + end) / 6.0)
-	var a = samples[index * 2]
-	var b = samples[index * 2 + 1]
-	var c = samples[index * 2 + 2]
-	var fraction = (t - index * STEP) / STEP
-	# Integral of the quadratic through start/mid/end (composite Simpson rule).
-	return areas[index] + STEP * (a * fraction + (-3.0 * a + 4.0 * b - c) * fraction * fraction / 2.0
-		+ (2.0 * a - 4.0 * b + 2.0 * c) * fraction * fraction * fraction / 3.0)
+		# q(u) = start + linear*u + quadratic*u², u in [0, 1].
+		# Its absolute maximum is at an endpoint or its interior vertex.
+		var linear = -3.0 * start + 4.0 * middle - end
+		var quadratic = 2.0 * start - 4.0 * middle + 2.0 * end
+		var bound = maxf(absf(start), absf(end))
+		if quadratic != 0.0:
+			var vertex = -linear / (2.0 * quadratic)
+			if vertex > 0.0 and vertex < 1.0:
+				bound = maxf(bound, absf(start + vertex * (linear + quadratic * vertex)))
+		speed_bounds.append(bound)

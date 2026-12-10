@@ -159,7 +159,11 @@ func _process(dt: float) -> void:
 		return
 	wall_elapsed += dt
 	if jnu_manual_fire_btn != null:
-		var manual_pressed = jnu_manual_fire_btn.button_pressed
+		var focus = get_viewport().gui_get_focus_owner()
+		var typing = focus is LineEdit or focus is TextEdit
+		var dialog_open = model_dialog.visible or (function_dialog != null and function_dialog.visible)
+		var space_pressed = not typing and not dialog_open and Input.is_physical_key_pressed(KEY_SPACE)
+		var manual_pressed = DisplayServer.window_is_focused() and (jnu_manual_fire_btn.button_pressed or space_pressed)
 		if bridge.jnu_manual_fire != manual_pressed:
 			bridge.jnu_manual_fire = manual_pressed
 			bridge.publish_state()

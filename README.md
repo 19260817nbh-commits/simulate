@@ -49,13 +49,13 @@ FIRE=0 bash ./run_ubuntu.sh  # 检测、跟踪与瞄准，初始关闭自动发�
 | 左侧训练设置 | 选择目标、阵营、距离、旋转、平移、装甲姿态与血量 |
 | 连接程序     | 启动或停止所选视觉客户端                         |
 | 瞄准跟随     | 开关外部程序对云台的控制                         |
-| 手动发射     | 不自动开火；按住右侧“按住发射”才射击             |
+| 手动发射     | 按住 Space 或右侧“按住发射”射击，松开停火        |
 | 自动发射     | 根据跟踪状态和瞄准误差自动开火                   |
 | 持续连发     | 在有效目标和瞄准控制下持续射击                   |
 | 高级控制     | 调整自动开火允许的误差门限，默认 1.5°            |
 | P / R / V    | 暂停、重置目标与统计、切换视角                   |
 
-左侧 F 跟踪和 Space 发射用于本地内置辅助，外部自瞄连接后使用右侧控制。
+F 跟踪用于本地内置辅助；Space 发射也可在外部自瞄连接后使用，云台继续由视觉程序瞄准。
 停止整套程序：启动终端按 **Ctrl+C** 或关闭仿真窗口。
 
 ## 独立调试
@@ -83,6 +83,7 @@ UI 启动的客户端日志在 `/tmp/sim_mpc_<channel>.log`，默认通道为 `d
 
 ```bash
 ./run.sh --headless --script res://tests/run_tests.gd
+./run.sh --headless --script res://tests/rotation_function_tests.gd
 python3 tools/linux/tests/test_aimbot_connection.py
 ```
 

@@ -384,8 +384,9 @@ func step(dt: float) -> void:
 	# Bound the entire step, including a sinusoid crossing its peak between endpoints.
 	var angular_speed: float = outpost.speed(time) if is_outpost() else (rune.speed(time) if is_rune() else absf(settings.target.omega) + (settings.target.omega_amplitude if settings.target.rotation_mode == "sine" else 0.0))
 	if not is_rune() and not is_outpost() and settings.target.rotate and settings.target.rotation_mode == "custom":
-		# Quadratic interpolation can overshoot its bounded speed samples slightly.
-		angular_speed = RotationFunction.SPEED_LIMIT * 1.5
+		# Include every interpolation cell and its interior extrema over this step.
+		# A global 75 rad/s bound made even slow custom functions run 15,000 substeps/s.
+		angular_speed = rotation_function.max_speed(time - rotation_epoch, time + dt - rotation_epoch)
 	var rotation_dt = 0.005 / maxf(absf(angular_speed), 1.0)
 	var count = maxi(1, ceili(dt / minf(MAX_COLLISION_DT, rotation_dt)))
 	var h = dt / count
